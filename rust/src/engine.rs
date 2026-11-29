@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,11 +14,18 @@ use crate::persistence::{Store, unknown};
 use crate::security::validate_session;
 use crate::transport::{MAX_FILE, Transport};
 
+type CacheWrite = Box<dyn FnOnce(&Engine) + Send>;
+
 pub struct Engine {
     pub computer: Computer,
     pub transport: Transport,
     pub store: Arc<Store>,
     writes: tokio::sync::Mutex<()>,
+    stops: tokio::sync::Mutex<()>,
+    offline_generation: AtomicU64,
+    offline_delivery: tokio::sync::Mutex<()>,
+    history_transfer: tokio::sync::Mutex<()>,
+    cache_writer: Mutex<Option<tokio::sync::mpsc::UnboundedSender<CacheWrite>>>,
     subscriptions: Mutex<HashMap<String, Arc<CancellationToken>>>,
 }
 
@@ -25,7 +33,9 @@ mod activity;
 mod attachments;
 mod controls;
 mod creation;
+pub(crate) mod history_archive;
 mod notifications;
+mod offline;
 mod subscriptions;
 mod workbench;
 
@@ -36,13 +46,19 @@ impl Engine {
         platform: &str,
         credentials: Option<&str>,
     ) -> Result<Self> {
-        let transport = Transport::for_computer(&computer, platform, credentials)?;
+        let mut transport = Transport::for_computer(&computer, platform, credentials)?;
         let store = Arc::new(Store::open(path)?);
+        transport.attach_archive(store.clone(), computer.clone());
         Ok(Self {
             computer,
             transport,
             store,
             writes: tokio::sync::Mutex::new(()),
+            stops: tokio::sync::Mutex::new(()),
+            offline_generation: AtomicU64::new(0),
+            offline_delivery: tokio::sync::Mutex::new(()),
+            history_transfer: tokio::sync::Mutex::new(()),
+            cache_writer: Mutex::new(None),
             subscriptions: Mutex::new(HashMap::new()),
         })
     }
@@ -62,6 +78,7 @@ impl Engine {
                     "claude" => Provider::Claude,
                     "deepseek" => Provider::Deepseek,
                     "zcode" => Provider::Zcode,
+                    "antigravity" => Provider::Antigravity,
                     _ => return None,
                 };
                 Some(ClientInfo {
@@ -91,6 +108,14 @@ impl Engine {
     }
 
     pub async fn snapshot(&self, session: &SessionRef) -> Result<SessionSnapshot> {
+        self.snapshot_page(session, None).await
+    }
+
+    pub(super) async fn snapshot_page(
+        &self,
+        session: &SessionRef,
+        before: Option<&str>,
+    ) -> Result<SessionSnapshot> {
         validate_session(session, &self.computer.id)?;
         if self.computer.connection_type == ConnectionType::Relay
             && !self.transport.status().authenticated
@@ -111,7 +136,10 @@ impl Engine {
                 "The selected client instance is unavailable".into(),
             ));
         }
-        adapters::snapshot(&self.transport, session).await
+        match before {
+            Some(before) => adapters::snapshot_page(&self.transport, session, before).await,
+            None => adapters::snapshot(&self.transport, session).await,
+        }
     }
 
     async fn preflight(&self, session: &SessionRef, token: &str) -> Result<SessionSnapshot> {
@@ -144,7 +172,10 @@ impl Engine {
         if serde_json::to_vec(&body)?.len() > 512_000 {
             return Err(BridgeError::TooLarge);
         }
-        if let Some(existing) = self.store.begin(id, &scope, action, &body)? {
+        if let Some(existing) =
+            self.store
+                .begin_authorized(id, &scope, action, &body, &self.transport.identity())?
+        {
             return Ok(existing);
         }
         let (path, query) = adapters::route(session, action);
@@ -161,9 +192,14 @@ impl Engine {
     }
 
     pub fn pause(&self) {
+        self.cancel_offline_delivery();
         for (_, token) in self.subscriptions.lock().unwrap().drain() {
             token.cancel();
         }
+    }
+
+    pub fn cancel_offline_delivery(&self) {
+        self.offline_generation.fetch_add(1, Ordering::AcqRel);
     }
 }
 

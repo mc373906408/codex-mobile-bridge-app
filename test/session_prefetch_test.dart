@@ -116,11 +116,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 450));
     expect(calls, [sessionA, sessionA]);
     expect(find.byKey(const ValueKey('preview')).hitTestable(), findsOneWidget);
-    expect(find.text('Syncing…'), findsOneWidget);
-    final tools = find.byWidgetPredicate(
-      (widget) => widget is IconButton && widget.tooltip == 'Chat tools',
-    );
-    expect(tester.widget<IconButton>(tools).onPressed, isNull);
+    expect(find.text('Loading history'), findsOneWidget);
+    final tools = find.byKey(const Key('chat-session-menu'));
+    expect(tester.widget<InkWell>(tools).onTap, isNull);
     expect(model.snapshot, isNull);
     expect(model.messages, isEmpty);
     expect(
@@ -209,6 +207,54 @@ void main() {
     },
   );
 
+  test('a disk preview and network chat load independently', () async {
+    final archive = _DiskPreviewRepository();
+    final state = BridgeViewModel(archive);
+    addTearDown(state.dispose);
+    await state.initialize();
+    await state.selectComputer(computerA);
+    await state.openSession(sessionA);
+    state.clearChatCaches();
+
+    final live = Completer<SessionSnapshot>();
+    archive.onSnapshot = (_) => live.future;
+    final opening = state.openSession(sessionA);
+    expect(await archive.requested.future, (sessionA, 'account-a'));
+    expect(state.loadingHistory, isTrue);
+    expect(state.snapshot, isNull);
+    archive.preview.complete(_cachedPage());
+    await Future<void>.delayed(Duration.zero);
+    expect(state.chatPreview?.messages.single.text, 'Cached reply');
+    expect(state.canSend || state.canLoadOlder || state.draftEditable, isFalse);
+    live.complete(
+      snapshotFor(sessionA, messages: [message('live', 'Fresh reply')]),
+    );
+    await opening;
+    expect(state.messages.single.text, 'Fresh reply');
+    expect(state.chatPreview, isNull);
+  });
+
+  test(
+    'a disk preview cannot replace the current authenticated route',
+    () async {
+      final archive = _DiskPreviewRepository();
+      final state = BridgeViewModel(archive);
+      addTearDown(state.dispose);
+      await state.initialize();
+      await state.selectComputer(computerA);
+      await state.openSession(sessionA);
+      state.clearChatCaches();
+      archive.onSnapshot = (session) async =>
+          snapshotFor(session, account: 'account-b');
+      await state.openSession(sessionA);
+      expect(await archive.requested.future, (sessionA, 'account-a'));
+      archive.preview.complete(_cachedPage());
+      await Future<void>.delayed(Duration.zero);
+      expect(state.snapshot?.accountIdentity, 'account-b');
+      expect(state.chatPreview, isNull);
+    },
+  );
+
   test('previews do not survive a new authenticated connection', () async {
     final row = model.sessions.single;
     await model.prefetchListedSessions([row]);
@@ -287,6 +333,32 @@ SessionSummary _listedChat(
   status: status,
   backend: 'desktop',
 );
+
+CachedChatPreview _cachedPage() => CachedChatPreview(
+  title: 'Cached chat',
+  account: 'account-a',
+  history: HistoryPage(
+    messages: [message('cached', 'Cached reply')],
+    before: null,
+    hasMore: false,
+    epoch: 'timeline-a',
+    reset: false,
+  ),
+);
+
+class _DiskPreviewRepository extends FakeRepository {
+  final requested = Completer<(SessionRef, String)>();
+  final preview = Completer<CachedChatPreview?>();
+
+  @override
+  Future<CachedChatPreview?> cachedChatPreview(
+    SessionRef session,
+    String account,
+  ) {
+    requested.complete((session, account));
+    return preview.future;
+  }
+}
 
 class _PrefetchActivityRepository extends FakeRepository {
   List<SessionRef> running = [];

@@ -60,6 +60,7 @@ SessionSnapshot snapshotFor(
   String account = 'account-a',
   String token = 'control-a',
   List<ChatMessage>? messages,
+  List<ApprovalRequest> approvals = const [],
   CapabilitySet capabilities = writable,
   bool connected = true,
   bool running = false,
@@ -78,7 +79,7 @@ SessionSnapshot snapshotFor(
   model: model,
   effort: effort,
   capabilities: capabilities,
-  approvals: const [],
+  approvals: approvals,
   history: HistoryPage(
     messages:
         messages ??

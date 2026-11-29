@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 
 import '../../data/bridge_repository.dart';
 import '../../data/session_activity.dart';
+import '../../data/session_time.dart';
 import '../../l10n/strings.dart';
 import '../session_environment.dart';
+import '../business/common.dart';
 
 class SessionListTile extends StatelessWidget {
   const SessionListTile({
@@ -14,9 +16,9 @@ class SessionListTile extends StatelessWidget {
     required this.onTap,
     this.onMenu,
     this.read = false,
+    this.pinned,
     this.activity,
-    this.messageTime,
-    this.updateTime,
+    this.userInputTime,
   });
 
   final SessionSummary row;
@@ -25,48 +27,99 @@ class SessionListTile extends StatelessWidget {
   final VoidCallback? onTap;
   final VoidCallback? onMenu;
   final bool read;
+  final bool? pinned;
   final SessionActivityKind? activity;
-  final DateTime? messageTime;
-  final DateTime? updateTime;
+  final DateTime? userInputTime;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 1),
-      child: ListTile(
-        minTileHeight: 60,
-        minVerticalPadding: 6,
-        selected: selected,
-        tileColor: colors.surface,
-        selectedTileColor: colors.primaryContainer,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-        title: Row(
-          children: [
-            if (activity != null) ...[
-              _activityDot(context),
-              const SizedBox(width: 8),
-            ],
-            Expanded(
-              child: Text(
-                row.title.isEmpty ? row.session.id : row.title,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: read ? FontWeight.w400 : FontWeight.w600,
-                ),
-              ),
+    final metadata = decodeSessionMetadata(row.metadata);
+    final access = metadata['access'] is Map
+        ? metadata['access'] as Map
+        : const {};
+    final source = row.session.provider == Provider.codex
+        ? switch (access['runtime'] == 'wsl' ? 'wsl' : access['source']) {
+            'cli' => 'CLI',
+            'ide' => 'VS Code',
+            'wsl' => 'WSL',
+            'unknown' => Strings(Localizations.localeOf(context)).t('Other'),
+            _ => 'APP',
+          }
+        : switch ((row.session.provider, row.backend, metadata['runtime'])) {
+            (Provider.claude, 'cli', 'wsl') => 'CLI · WSL',
+            (Provider.claude, 'cli', _) => 'CLI',
+            (Provider.claude, 'code', _) => 'Code',
+            (Provider.claude, 'cowork', _) => 'Cowork',
+            (Provider.antigravity, 'cli', _) => 'CLI',
+            (Provider.antigravity, 'ide', _) => 'IDE',
+            (Provider.antigravity, 'app', _) => 'APP',
+            (Provider.claude || Provider.antigravity, _, _) => words(
+              context,
+              '其他来源',
+              'Other source',
             ),
-          ],
+            _ => 'APP',
+          };
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 1.5),
+      child: Material(
+        color: selected ? colors.primaryContainer : Colors.transparent,
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          onTap: onTap,
+          onLongPress: onMenu,
+          borderRadius: BorderRadius.circular(10),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 17),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    if (activity != null) ...[
+                      _activityDot(context),
+                      const SizedBox(width: 8),
+                    ],
+                    Expanded(
+                      child: Text(
+                        row.title.isEmpty ? row.session.id : row.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 14,
+                          height: 1.6,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    if (source.isNotEmpty) ...[
+                      const SizedBox(width: 10),
+                      Text(
+                        source,
+                        style: TextStyle(
+                          fontSize: 10,
+                          height: 1.6,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                if (textValue(metadata['sectionName']).isNotEmpty &&
+                    row.session.provider != Provider.codex)
+                  Text(
+                    textValue(metadata['sectionName']),
+                    style: TextStyle(
+                      fontSize: 10,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                _subtitle(context, metadata),
+              ],
+            ),
+          ),
         ),
-        subtitle: _subtitle(context),
-        leading: row.pinned
-            ? const Icon(Icons.push_pin_outlined, size: 16)
-            : null,
-        onTap: onTap,
-        onLongPress: onMenu,
       ),
     );
   }
@@ -107,45 +160,56 @@ class SessionListTile extends StatelessWidget {
     );
   }
 
-  Widget _subtitle(BuildContext context) {
-    final environment = sessionEnvironmentName(
-      row.session.environment,
-      computerName: computerName,
-      label: row.environmentLabel,
-    );
-    final project = row.cwd
+  Widget _subtitle(BuildContext context, Map<String, dynamic> metadata) {
+    final environment = row.session.environment == 'local'
+        ? (Localizations.localeOf(context).languageCode == 'zh'
+              ? '此电脑'
+              : 'This computer')
+        : sessionEnvironmentName(
+            row.session.environment,
+            computerName: computerName,
+            label: row.environmentLabel,
+          );
+    final directory = row.cwd
         .split(RegExp(r'[/\\]'))
         .where((part) => part.isNotEmpty)
         .lastOrNull;
+    final named = textValue(metadata['projectName']).trim();
+    final project = named.isNotEmpty ? named : directory;
+    final locationText = row.session.provider == Provider.codex
+        ? [
+            if (metadata['orphanedSideChat'] == true)
+              words(
+                context,
+                '侧边聊天（主聊天不可用）',
+                'Side chat (main chat unavailable)',
+              ),
+            ?project,
+            environment,
+          ].join(' · ')
+        : [
+            if (metadata['runtime'] == 'wsl') environment,
+            row.cwd,
+          ].where((part) => part.isNotEmpty).join(' · ');
     const style = TextStyle(fontSize: 11);
     final location = Text(
-      [environment, ?project].join('  /  '),
+      locationText,
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       style: style,
     );
-    final time = messageTime ?? updateTime;
+    final time = userInputTime;
     if (time == null) {
       return Padding(padding: const EdgeInsets.only(top: 5), child: location);
     }
     final local = time.toLocal();
     final localizations = MaterialLocalizations.of(context);
-    final strings = Strings(Localizations.localeOf(context));
-    final clock = localizations.formatTimeOfDay(
-      TimeOfDay.fromDateTime(local),
-      alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
-    );
-    final day = localizations.formatCompactDate(local);
-    final short = DateUtils.isSameDay(local, DateTime.now())
-        ? clock
-        : messageTime == null
-        ? day
-        : '$day $clock';
-    final prefix = strings.t(messageTime == null ? 'Updated' : 'Last message');
+    final prefix = words(context, '最后一次输入', 'Last user input');
     final timestamp = Tooltip(
-      message: '$prefix: ${localizations.formatCompactDate(local)} $clock',
+      message:
+          '$prefix: ${localizations.formatCompactDate(local)} ${chatClock(local)}',
       child: Text(
-        short,
+        chatListTime(local),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: style,
@@ -162,6 +226,7 @@ class SessionListTile extends StatelessWidget {
             );
           }
           return Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Flexible(child: location),
               const SizedBox(width: 10),

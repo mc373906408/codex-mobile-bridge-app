@@ -8,6 +8,8 @@ Status: implemented
 
 ## Decision
 
+[Preview 4 手机交互对照](../feature/2026-11-25-bridge-mobile-interaction-parity.md)取代共用聊天的顶部和输入区材质。原 regular 材质的装饰与可读性实现仍可用于 App 独有页面。
+
 `BridgeGlass` 提供 `clear` 与 `regular` 两种材质，默认保持 `clear`，聊天详情的顶部栏和输入区明确选择 `regular`。iOS 创建参数传递枚举名称，带边框的原生装饰层用对应的官方 `UIGlassEffect`，保持 alpha 为 1；材质变化重新创建 platform view。非原生的 `regular` 使用 18 像素模糊与浅色 90%／深色 88% 的主题底色，压低正文轮廓，同时保留背景颜色。减少透明度、高对比度继续优先使用实色。
 
 输入区以 `framed: false` 铺满底部，控件内缩而背景不内缩，只有顶部分隔线。该参数在 Dart 与 Swift 间传递，默认 `true`；变化时重新创建原生视图。无框 iOS 背景使用系统连续材质 `UIBlurEffect(.systemMaterial)`，去除悬浮镜片的边缘折射和阴影；Dart 同时传递主题 `surfaceColor`，原生 contentView 以浅色90%／深色88%的同源底色覆盖系统默认灰染色，与顶部协调并保留背景采样。Flutter 回退保留同样的模糊与底色，省略外圈、渐变高光和阴影，无障碍实色也不加外框。输入框与各按钮仍保留自己的形状和点击区域，工具列表横向滚动而收起按钮固定在最右侧。

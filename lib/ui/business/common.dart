@@ -10,6 +10,14 @@ import '../../viewmodels/bridge_view_model.dart';
 export '../../viewmodels/bridge_view_model.dart';
 
 typedef Json = Map<String, dynamic>;
+
+class BusinessWriteFailure extends StateError {
+  BusinessWriteFailure(OperationOutcome outcome)
+    : kind = outcome.kind,
+      super(outcome.message);
+  final OutcomeKind kind;
+}
+
 Json jsonObject(Object? value) {
   if (value is String) value = jsonDecode(value);
   return value is Map ? Map<String, dynamic>.from(value) : <String, dynamic>{};
@@ -29,8 +37,26 @@ String businessError(BuildContext context, Object? error) => localizedError(
 /// from an old connection/account are discarded, including after backgrounding.
 class SessionBusiness {
   SessionBusiness(this.model, this.snapshot)
-    : connection = model.connectionGeneration;
+    : connection = model.connectionGeneration,
+      _localAccess = null,
+      _localInspections = null,
+      _localChanges = null;
+  SessionBusiness.local(
+    this.model,
+    this.snapshot,
+    bool Function() access, {
+    Future<Json> Function()? inspections,
+    Listenable? changes,
+  }) : connection = model.connectionGeneration,
+       _localAccess = access,
+       _localInspections = inspections,
+       _localChanges = changes;
   final BridgeViewModel model;
+  final bool Function()? _localAccess;
+  final Future<Json> Function()? _localInspections;
+  final Listenable? _localChanges;
+  Listenable get changes => _localChanges ?? model;
+  bool get localOnly => _localAccess != null;
   final int connection;
   SessionSnapshot snapshot;
   bool disposed = false;
@@ -48,15 +74,70 @@ class SessionBusiness {
   bool get current =>
       !disposed &&
       model.foreground &&
-      model.authenticated &&
-      model.connectionGeneration == connection &&
-      model.computer?.id == session.computerId;
+      (localOnly
+          ? _localAccess!()
+          : (model.authenticated &&
+                model.connectionGeneration == connection &&
+                model.computer?.id == session.computerId));
   void check() {
     if (!current) throw StateError('Connection changed; reopen this page');
   }
 
+  Future<Json> inspections() async {
+    void verify() {
+      check();
+      if (!localOnly &&
+          (!model.isReadingOffline ||
+              model.selected != session ||
+              model.snapshot?.accountIdentity != snapshot.accountIdentity)) {
+        throw StateError('Account changed; reopen this page');
+      }
+    }
+
+    verify();
+    final Json readings;
+    if (localOnly) {
+      readings = await _localInspections?.call() ?? {};
+    } else if (model.repository case final OfflineInspectionReader source) {
+      readings = jsonObject(
+        await source.offlineInspections(
+          model.computer!,
+          session,
+          account: snapshot.accountIdentity,
+        ),
+      );
+    } else {
+      // Non-native hosts retain only readings already verified in this process.
+      final catalog = model.cachedModelCatalog(snapshot);
+      final quota = model.chatQuota(snapshot);
+      readings = {
+        if (catalog != null &&
+            catalog['modelError'] == null &&
+            jsonObject(catalog['cache'])['state'] != 'legacy')
+          'models': {
+            'rows': jsonRows(catalog['models']),
+            'syncedAt':
+                jsonObject(catalog['cache'])['updatedAt'] ??
+                model.modelCatalogReadTime(snapshot)?.millisecondsSinceEpoch,
+          },
+        if (quota?.visible == true && quota?.error == null)
+          'quota': {
+            'value': quota!.summary,
+            'syncedAt':
+                quota.summary['checkedAt'] ??
+                model.quotaReadTime(snapshot)?.millisecondsSinceEpoch,
+          },
+        if (model.contextReadTime(snapshot) case final stamp?)
+          'usage': {...state, 'syncedAt': stamp.millisecondsSinceEpoch},
+      };
+    }
+    verify();
+    return readings;
+  }
+
   Future<SessionSnapshot> _authority() async {
     check();
+    if (localOnly) return snapshot;
     final value = await model.repository.snapshot(session);
     check();
     if (value.accountIdentity.isEmpty ||
@@ -78,6 +159,15 @@ class SessionBusiness {
     SessionResource resource, [
     Json parameters = const {},
   ]) async {
+    if (localOnly) {
+      check();
+      // The native offline shell exposes no live catalog or account quota.
+      if (resource == SessionResource.catalog ||
+          resource == SessionResource.accountQuota) {
+        return {};
+      }
+      throw StateError('Offline resource unavailable');
+    }
     await _authority();
     final data = await model.repository.sessionResource(
       session,
@@ -90,6 +180,7 @@ class SessionBusiness {
 
   Future<Json> write(SessionCommand command, Json parameters) async {
     check();
+    if (localOnly) throw StateError('Offline · Read only');
     if (busy) throw StateError('An operation is still in progress');
     busy = true;
     try {
@@ -101,7 +192,7 @@ class SessionBusiness {
       );
       check();
       if (result.outcome.kind != OutcomeKind.accepted) {
-        throw StateError(result.outcome.message);
+        throw BusinessWriteFailure(result.outcome);
       }
       if (command != SessionCommand.delete) snapshot = await _authority();
       return jsonObject(result.data);

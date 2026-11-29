@@ -5,6 +5,7 @@
 
 import '../frb_generated.dart';
 import 'cloud_types.dart';
+import 'history_archive.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
@@ -20,15 +21,38 @@ Future<ConnectionInput> parseConnection({required String value}) =>
 abstract class BridgeClient implements RustOpaqueInterface {
   Future<void> acknowledgeCloudPush({required List<String> ids});
 
+  Future<HistoryTransferProgress?> advanceHistory({PlatformInt64? freeBytes});
+
+  Future<HistoryPage?> archivedHistoryBefore({
+    required SessionRef session,
+    required ArchiveReadAccess access,
+    required String key,
+    required String version,
+  });
+
   Future<AuthStatus> authenticate();
 
+  Future<CachedChatPreview?> cachedChatPreview({
+    required SessionRef session,
+    required String account,
+  });
+
   Future<void> cancelConnectionWatch();
+
+  Future<void> cancelOfflineDelivery();
 
   Future<void> cancelRelayDiscovery();
 
   Future<void> cancelWatch({required String subscriptionId});
 
+  Future<HistoryCleanup> clearOfflineHistory({
+    required PlatformInt64 start,
+    required PlatformInt64 end,
+  });
+
   Future<List<ClientInfo>> clients();
+
+  Future<void> controlHistory({required HistoryTransferControl control});
 
   Future<OperationOutcome> create({
     required ProjectOption project,
@@ -56,6 +80,17 @@ abstract class BridgeClient implements RustOpaqueInterface {
     required String etag,
   });
 
+  Future<DownloadChunk> downloadHostChunk({
+    required SessionRef session,
+    required String account,
+    required String path,
+    required bool archive,
+    required PlatformInt64 offset,
+    required String etag,
+  });
+
+  Future<bool> flushOfflineDelivery();
+
   Future<BusinessReply> gatewayCommand({
     required Provider provider,
     required String entry,
@@ -76,6 +111,12 @@ abstract class BridgeClient implements RustOpaqueInterface {
     required SessionRef session,
     required String before,
   });
+
+  Future<String?> historyCatalog({required String cursor});
+
+  Future<HistoryTransferProgress?> historyProgress();
+
+  Future<String> historyTransferUsage();
 
   Future<AttachmentImageData> image({
     required SessionRef session,
@@ -98,6 +139,26 @@ abstract class BridgeClient implements RustOpaqueInterface {
 
   Future<NotificationFeed> notificationFeed();
 
+  Future<DownloadChunk> offlineAttachment({
+    required SessionRef session,
+    required String version,
+    required PlatformInt64 offset,
+    ArchiveReadAccess? access,
+    String? recordKey,
+  });
+
+  Future<List<ArchivedChat>> offlineChats();
+
+  Future<HistoryPage> offlineHistory({
+    required SessionRef session,
+    required int offset,
+  });
+
+  Future<String> offlineInspections({
+    required SessionRef session,
+    required String account,
+  });
+
   static Future<BridgeClient> open({
     required Computer computer,
     required String databasePath,
@@ -116,7 +177,22 @@ abstract class BridgeClient implements RustOpaqueInterface {
 
   Future<List<PendingCreation>> pendingCreations();
 
+  Future<HistoryTransferProgress> prepareHistory({
+    required List<String> ids,
+    String? priority,
+    ArchiveReadTarget? readTarget,
+  });
+
   Future<String> previewCredentials();
+
+  Future<DownloadChunk> previewFileChunk({
+    required SessionRef session,
+    required String account,
+    required String path,
+    required bool hostScope,
+    required PlatformInt64 offset,
+    required String etag,
+  });
 
   Future<List<ProjectOption>> projects({
     required Provider provider,
@@ -234,6 +310,17 @@ abstract class BridgeClient implements RustOpaqueInterface {
     required String id,
     required String path,
     required List<int> bytes,
+    required bool hostScope,
+  });
+
+  Future<ArchiveReadAccess?> verifyArchiveRead({
+    required SessionRef session,
+    required String account,
+  });
+
+  Future<bool> verifyOfflineDelivery({
+    required SessionRef session,
+    required String account,
   });
 
   Stream<String> watchConnection();
@@ -246,9 +333,38 @@ abstract class BridgeClient implements RustOpaqueInterface {
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<LocalDatabase>>
 abstract class LocalDatabase implements RustOpaqueInterface {
+  Future<List<LocalArchiveAccount>> archiveAccounts({
+    required bool includePartial,
+  });
+
+  Future<void> changeOffline({
+    required SessionRef session,
+    required String account,
+    required String id,
+    String? text,
+  });
+
+  Future<HistoryCleanup> clearRetainedArchive({
+    required LocalArchiveAccount account,
+    required PlatformInt64 start,
+    required PlatformInt64 end,
+  });
+
+  Future<HistoryCleanup> clearRetainedDates({
+    required LocalArchiveAccount account,
+    required List<ArchiveDateRange> ranges,
+  });
+
   Future<List<Computer>> computers();
 
   Future<Draft> draft({required SessionRef session, required String account});
+
+  Future<int> enqueueOffline({
+    required SessionRef session,
+    required String account,
+    required Draft draft,
+    required String locale,
+  });
 
   Future<void> markReviewed({
     required SessionRef session,
@@ -257,8 +373,18 @@ abstract class LocalDatabase implements RustOpaqueInterface {
     required bool confirmed,
   });
 
+  Future<List<OfflineMessage>> offlineMessages({
+    required SessionRef session,
+    required String account,
+  });
+
   static Future<LocalDatabase> open({required String path}) =>
       RustLib.instance.api.crateApiClientLocalDatabaseOpen(path: path);
+
+  Future<LocalArchiveReader> openArchiveReader({
+    required LocalArchiveAccount account,
+    required bool deviceAuthenticated,
+  });
 
   Future<List<PendingOperation>> pending({
     required SessionRef session,
@@ -269,6 +395,10 @@ abstract class LocalDatabase implements RustOpaqueInterface {
 
   Future<void> removeComputer({required String id});
 
+  Future<Int64List> retainedQuestionTimes({
+    required LocalArchiveAccount account,
+  });
+
   Future<void> saveComputer({required Computer computer});
 
   Future<void> saveDraft({
@@ -278,4 +408,11 @@ abstract class LocalDatabase implements RustOpaqueInterface {
   });
 
   Future<void> savePreferences({required UiPreferences value});
+
+  Future<void> suspendArchive({
+    required String computer,
+    required String status,
+  });
+
+  Future<void> unlinkComputer({required String id, required bool eraseArchive});
 }

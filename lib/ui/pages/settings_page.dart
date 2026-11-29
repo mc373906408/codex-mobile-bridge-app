@@ -11,6 +11,7 @@ import '../notification_settings.dart';
 import '../umeng_test_consent.dart';
 import '../business/common.dart';
 import '../business/appearance_settings.dart';
+import 'offline_history_page.dart';
 
 class SettingsPage extends StatelessWidget {
   const SettingsPage({
@@ -37,6 +38,9 @@ class SettingsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = strings;
+    final computers = model.computers
+        .where((value) => value.relay == null || cloud?.matches(value) == true)
+        .toList();
     return ListView(
       key: const PageStorageKey('settings-scroll'),
       padding: const EdgeInsets.only(bottom: 120),
@@ -53,6 +57,33 @@ class SettingsPage extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (model.archiveRepository != null) ...[
+                    ListTile(
+                      leading: const Icon(CupertinoIcons.tray_full),
+                      title: Text(
+                        words(context, '保留的离线记录', 'Retained offline history'),
+                      ),
+                      onTap: () => openLocalHistorySettings(
+                        context,
+                        model,
+                        s,
+                        computers,
+                      ),
+                    ),
+                    ListTile(
+                      leading: const Icon(CupertinoIcons.trash),
+                      title: Text(
+                        words(context, '清除离线缓存', 'Clear offline cache'),
+                      ),
+                      onTap: () => openLocalHistorySettings(
+                        context,
+                        model,
+                        s,
+                        computers,
+                        clear: true,
+                      ),
+                    ),
+                  ],
                   _label(context, s.t('Appearance')),
                   BridgeSection(
                     child: Column(
@@ -110,12 +141,7 @@ class SettingsPage extends StatelessWidget {
                     title: Text(
                       words(context, '聊天显示与字体', 'Chat appearance & fonts'),
                     ),
-                    onTap: () => Navigator.push(
-                      context,
-                      MaterialPageRoute<void>(
-                        builder: (_) => AppearanceSettingsPage(model: model),
-                      ),
-                    ),
+                    onTap: () => openAppearanceSettings(context, model),
                   ),
                   ListTile(
                     title: Text(words(context, '文字大小', 'Text size')),
@@ -170,13 +196,7 @@ class SettingsPage extends StatelessWidget {
                       child: NotificationSettings(
                         controller: notifications!,
                         model: model,
-                        computers: model.computers
-                            .where(
-                              (computer) =>
-                                  computer.relay == null ||
-                                  cloud?.matches(computer) == true,
-                            )
-                            .toList(),
+                        computers: computers,
                         strings: s,
                         cloudPush: cloudPush,
                         cloud: cloud,

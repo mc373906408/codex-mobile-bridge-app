@@ -10,15 +10,21 @@ mixin _NativeCloud on _NativeBridgeState {
           )
           .toList();
 
-  Future<void> _suspendCloudBinding(Computer computer) async {
+  Future<void> _suspendCloudBinding(
+    Computer computer, {
+    String archiveStatus = 'unknownRejected',
+  }) async {
     final id = computer.id;
     _blocked.add(id);
+    _invalidateArchiveAccess(id);
     _cloudAllowed.remove(id);
     _clientGenerations[id] = (_clientGenerations[id] ?? 0) + 1;
     // An opening may be waiting for the account queue that invoked this hook.
     // Invalidate its generation rather than deadlocking on that same queue.
     _opening.remove(id);
     final client = _clients.remove(id);
+    await client?.pause();
+    await _database.suspendArchive(computer: id, status: archiveStatus);
     // Scope revocation is immediate; only ordinary background pause drains writes.
     await client?.logout();
     try {
@@ -37,7 +43,12 @@ mixin _NativeCloud on _NativeBridgeState {
     StackTrace? trace;
     try {
       // Every cached/opening client is fenced before any native storage failure can stop cleanup.
-      await Future.wait(bindings.map(_suspendCloudBinding));
+      await Future.wait(
+        bindings.map(
+          (computer) =>
+              _suspendCloudBinding(computer, archiveStatus: 'loggedOut'),
+        ),
+      );
     } catch (error, stack) {
       failure = error;
       trace = stack;
@@ -231,7 +242,7 @@ mixin _NativeCloud on _NativeBridgeState {
       _cloudAllowed.add(computer.id);
       await _savePreview(computer, client);
     } else {
-      _blocked.add(computer.id);
+      if (_blocked.add(computer.id)) _invalidateArchiveAccess(computer.id);
       if (_cloudAllowed.remove(computer.id)) {
         await _previewStorage.remove(computer.id);
       }

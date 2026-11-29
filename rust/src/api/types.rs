@@ -10,6 +10,7 @@ pub enum Provider {
     Claude,
     Deepseek,
     Zcode,
+    Antigravity,
 }
 
 impl Provider {
@@ -19,6 +20,7 @@ impl Provider {
             Self::Claude => "claude",
             Self::Deepseek => "deepseek",
             Self::Zcode => "zcode",
+            Self::Antigravity => "antigravity",
         }
     }
 }
@@ -265,11 +267,25 @@ pub struct Draft {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct OfflineMessage {
+    pub id: String,
+    pub text: String,
+    pub state: String,
+    pub created_at: i64,
+    pub error: String,
+    pub attachment_count: u32,
+}
+
+#[frb]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct PendingOperation {
     pub id: String,
     pub action: String,
     pub created_at: i64,
     pub message: String,
+    #[serde(default)]
+    #[frb(default = "{}")]
+    pub display: String,
 }
 
 #[frb]
@@ -363,10 +379,14 @@ pub struct NotificationFeed {
     pub inbox: Vec<InboxEntry>,
 }
 
+#[frb]
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct GatewayEvent {
     pub subscription_id: String,
     pub snapshot: Option<SessionSnapshot>,
     pub authentication_required: bool,
     pub message: String,
+    #[serde(default)]
+    #[frb(default = false)]
+    pub offline: bool,
 }

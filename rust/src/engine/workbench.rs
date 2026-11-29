@@ -37,6 +37,10 @@ fn parameters(raw: &str) -> Result<Vec<(String, String)>> {
         "environment",
         "projectKey",
         "project",
+        "scope",
+        "sort",
+        "collapseUntracked",
+        "untrackedPath",
     ];
     let mut result = vec![];
     for (key, value) in value.as_object().unwrap() {
@@ -71,6 +75,7 @@ impl SessionResource {
             Self::Files => "workspace",
             Self::FileInfo => "workspace/info",
             Self::FilePreview => "workspace/preview",
+            Self::DownloadInfo => "workspace/download",
             Self::GitStatus => "workspace/git-status",
             Self::GitDiff => "workspace/git-diff",
             Self::GitHistory => "workspace/git-history",
@@ -89,6 +94,9 @@ impl SessionResource {
             Self::MessageManagement => "message-management",
             Self::Tasks => "tasks",
             Self::CliNetwork => "cli-network",
+            Self::Visualization => "visualizations",
+            Self::AccountQuota => unreachable!("account quota uses its own route"),
+            Self::HistorySync => unreachable!("history sync validates its own parameters"),
         }
     }
 }
@@ -121,6 +129,7 @@ impl SessionCommand {
             Self::EditMessage => "edit-message",
             Self::Fork => "fork",
             Self::CliNetwork => "cli-network",
+            Self::Revert => "revert",
         }
     }
     fn controls_turn(self) -> bool {
@@ -139,6 +148,7 @@ impl SessionCommand {
                 | Self::StopTask
                 | Self::EditMessage
                 | Self::Fork
+                | Self::Revert
         )
     }
 }
@@ -149,7 +159,7 @@ impl Engine {
         session: &SessionRef,
         account: &str,
         id: &str,
-        path: &str,
+        (path, host_scope): (&str, bool),
         bytes: Vec<u8>,
     ) -> Result<BusinessReply> {
         let _guard = self.writes.lock().await;
@@ -157,6 +167,9 @@ impl Engine {
         if current.account_identity != account
             || account.is_empty()
             || path.is_empty()
+            || host_scope
+                && !path.starts_with('/')
+                && !matches!(path.as_bytes(), [drive, b':', b'/', ..] if drive.is_ascii_alphabetic())
             || bytes.len() > MAX_FILE
         {
             return Err(BridgeError::Invalid(
@@ -164,7 +177,10 @@ impl Engine {
             ));
         }
         let scope = Store::scope(session, account)?;
-        let body = json!({"path":path,"sha256":crate::security::sha256_hex(&bytes)});
+        let mut body = json!({"path":path,"sha256":crate::security::sha256_hex(&bytes)});
+        if host_scope {
+            body["scope"] = json!("host");
+        }
         if let Some(outcome) = self.store.begin(id, &scope, "workspace/upload", &body)? {
             return Ok(BusinessReply {
                 outcome,
@@ -173,6 +189,9 @@ impl Engine {
         }
         let (url, mut query) = adapters::route(session, "workspace/upload");
         query.push(("path", path.into()));
+        if host_scope {
+            query.push(("scope", "host".into()));
+        }
         let result = match self
             .transport
             .request(
@@ -410,7 +429,7 @@ impl Engine {
         &self,
         session: &SessionRef,
         account: &str,
-        path: &str,
+        (path, host_scope, preview): (&str, bool, bool),
         archive: bool,
         offset: i64,
         etag: &str,
@@ -426,7 +445,16 @@ impl Engine {
             ));
         }
         let (url, mut query) = adapters::route(session, "workspace/download");
-        query.extend([("path", path.into()), ("explicit", "1".into())]);
+        if preview && archive {
+            return Err(BridgeError::Invalid("Archives cannot be previewed".into()));
+        }
+        query.extend([
+            ("path", path.into()),
+            (if preview { "preview" } else { "explicit" }, "1".into()),
+        ]);
+        if host_scope {
+            query.push(("scope", "host".into()));
+        }
         if archive {
             query.push(("archive", "1".into()));
         }
@@ -645,13 +673,113 @@ impl Engine {
     }
 
     pub(crate) async fn session_resource(
-        &self,
+        self: &Arc<Self>,
         session: &SessionRef,
         resource: SessionResource,
         raw: &str,
     ) -> Result<String> {
         validate_session(session, &self.computer.id)?;
         self.require_entry(session.provider, &session.entry).await?;
+        let raw_parameters = object(raw)?;
+        if resource == SessionResource::HistorySync {
+            let mut parameters = raw_parameters.clone();
+            let mode = parameters
+                .as_object_mut()
+                .unwrap()
+                .remove("mode")
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            if !matches!(mode.as_str(), "process" | "body" | "range") {
+                return Err(BridgeError::Invalid("Invalid history read mode".into()));
+            }
+            return self
+                .read_conversation_resource(session, &mode, &parameters)
+                .await;
+        }
+        if resource == SessionResource::AccountQuota {
+            if session.provider != Provider::Codex
+                || !(session.environment == "local" && session.entry.is_empty()
+                    || session.environment == session.entry && session.entry.starts_with("codex:"))
+                || self.computer.connection_type == ConnectionType::Relay
+                || raw_parameters
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .any(|(key, flag)| key != "refresh" || !flag.is_boolean())
+            {
+                return Err(BridgeError::Invalid(
+                    "Account quota unavailable for this connection".into(),
+                ));
+            }
+            let mut query = vec![(
+                "cached",
+                if raw_parameters["refresh"] == true {
+                    "0"
+                } else {
+                    "1"
+                }
+                .into(),
+            )];
+            if !session.entry.is_empty() {
+                query.push(("entry", session.entry.clone()));
+            }
+            return self
+                .read_inspection_resource(session, "quota", "/api/account", &query)
+                .await;
+        }
+        if let Some(sort) = raw_parameters.get("sort")
+            && (resource != SessionResource::Files
+                || !matches!(
+                    sort.as_str(),
+                    Some(
+                        "name-asc"
+                            | "name-desc"
+                            | "modified-asc"
+                            | "modified-desc"
+                            | "size-asc"
+                            | "size-desc"
+                    )
+                ))
+        {
+            return Err(BridgeError::Invalid("Invalid file sort".into()));
+        }
+        if let Some(scope) = raw_parameters.get("scope")
+            && (scope != "host"
+                || !matches!(
+                    resource,
+                    SessionResource::Files
+                        | SessionResource::FileInfo
+                        | SessionResource::FilePreview
+                        | SessionResource::DownloadInfo
+                ))
+        {
+            return Err(BridgeError::Invalid("Invalid host file scope".into()));
+        }
+        if resource != SessionResource::GitStatus
+            && (raw_parameters.get("untrackedPath").is_some()
+                || raw_parameters.get("collapseUntracked").is_some())
+        {
+            return Err(BridgeError::Invalid("Invalid Git status parameters".into()));
+        }
+        if resource == SessionResource::Visualization {
+            let id = raw_parameters["id"]
+                .as_str()
+                .filter(|id| {
+                    id.len() == 64
+                        && id
+                            .bytes()
+                            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+                })
+                .ok_or_else(|| BridgeError::Invalid("Invalid visualization reference".into()))?;
+            if session.provider != Provider::Codex || raw_parameters.as_object().unwrap().len() != 1
+            {
+                return Err(BridgeError::Invalid(
+                    "Invalid visualization reference".into(),
+                ));
+            }
+            let (path, query) = adapters::route(session, &format!("visualizations/{id}"));
+            return Ok(self.transport.get(&path, &query).await?.to_string());
+        }
         let action =
             if session.provider != Provider::Codex && resource == SessionResource::Permissions {
                 "access"
@@ -662,6 +790,19 @@ impl Engine {
         let mut values: Vec<(String, String)> =
             base.into_iter().map(|(k, v)| (k.into(), v)).collect();
         let mut extra = parameters(raw)?;
+        if resource == SessionResource::DownloadInfo {
+            if raw_parameters
+                .as_object()
+                .unwrap()
+                .keys()
+                .any(|key| key != "path" && key != "scope")
+            {
+                return Err(BridgeError::Invalid(
+                    "Invalid download metadata parameters".into(),
+                ));
+            }
+            extra.push(("info".into(), "1".into()));
+        }
         if session.provider != Provider::Codex && resource == SessionResource::Catalog {
             for (key, _) in &mut extra {
                 if key == "kind" {
@@ -674,7 +815,69 @@ impl Engine {
             .iter()
             .map(|(k, v)| (k.as_str(), v.clone()))
             .collect();
-        Ok(self.transport.get(&path, &query).await?.to_string())
+        if resource == SessionResource::Catalog && raw_parameters["kind"] == "models" {
+            return self
+                .read_inspection_resource(session, "models", &path, &query)
+                .await;
+        }
+        let queue_account = if resource == SessionResource::MessageManagement {
+            Some(self.snapshot(session).await?.account_identity)
+        } else {
+            None
+        };
+        let authority = self.transfer_epoch();
+        let ticket = (resource == SessionResource::MessageDetail)
+            .then(|| self.read_cache_ticket())
+            .flatten();
+        let observed = Self::cache_observed();
+        let value = self.transport.get(&path, &query).await?;
+        if let Some(account) = queue_account {
+            let current = self.snapshot(session).await?;
+            self.transfer_current(authority)?;
+            if account.is_empty() || current.account_identity != account {
+                return Err(BridgeError::Invalid(
+                    "Account changed while reading the queue".into(),
+                ));
+            }
+            let metadata: Value = serde_json::from_str(&current.metadata)?;
+            let wire_account = metadata["draftAccountIdentity"]
+                .as_str()
+                .or_else(|| metadata["session"]["draftAccountIdentity"].as_str())
+                .filter(|value| !value.is_empty());
+            if wire_account != value["draftAccountIdentity"].as_str() || wire_account.is_none() {
+                return Err(BridgeError::Invalid(
+                    "Queue account is unconfirmed; refresh before retrying".into(),
+                ));
+            }
+            self.store.reconcile_queue_edits(
+                &Store::scope(session, &account)?,
+                &self.transport.identity(),
+                &value,
+            )?;
+        }
+        if let Some((owner, revision)) = ticket.filter(|_| self.transfer_current(authority).is_ok())
+        {
+            let session = session.clone();
+            let saved = value.clone();
+            self.queue_cache(move |engine| {
+                let current = || engine.transfer_current(authority).is_ok();
+                if current()
+                    && let Ok(Some(archive)) = engine.store.existing_archive()
+                {
+                    let scope = crate::security::fingerprint(&(&engine.computer.id, &owner));
+                    let _ = archive.cache_read_body(
+                        &scope,
+                        &session,
+                        &raw_parameters,
+                        &saved,
+                        revision,
+                        observed,
+                        current,
+                    );
+                }
+            });
+        }
+        Ok(value.to_string())
     }
 
     pub(crate) async fn session_command(
@@ -720,6 +923,37 @@ impl Engine {
         if command == SessionCommand::Respond && !current.capabilities.approve {
             return Err(BridgeError::Invalid("Approval is unavailable".into()));
         }
+        if command == SessionCommand::Revert {
+            let metadata: Value = serde_json::from_str(&current.metadata)?;
+            let caps = metadata
+                .get("capabilities")
+                .filter(|value| value.is_object())
+                .unwrap_or(&metadata["session"]["capabilities"]);
+            let fields = body.as_object().unwrap();
+            if session.provider != Provider::Antigravity
+                || !current.connected
+                || current.running
+                || !current.approvals.is_empty()
+                || metadata["readOnly"] == true
+                || metadata["session"]["readOnly"] == true
+                || caps["revert"] != true
+                || fields.len() != 3
+                || !body["conversationOnly"].is_boolean()
+                || body["stepIndex"].as_u64().is_none()
+                || !body["messageId"].as_str().is_some_and(|digest| {
+                    digest.len() == 64
+                        && digest
+                            .bytes()
+                            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                })
+            {
+                return Err(BridgeError::Invalid("Message revert is unavailable".into()));
+            }
+            let scope = Store::scope(session, account)?;
+            if self.store.pending(&scope)?.iter().any(|item| item.id != id) {
+                return Err(BridgeError::Invalid("Check the previous unresolved operation on the computer before submitting again".into()));
+            }
+        }
         if command == SessionCommand::Respond {
             let expected = body
                 .as_object_mut()
@@ -757,7 +991,17 @@ impl Engine {
             } else {
                 &state["capabilities"]
             };
-            if body["mode"] == "queue" && caps["queue"] == false
+            let mode = body["mode"].as_str().unwrap_or("");
+            let queue_available = if session.provider == Provider::Codex {
+                caps["queue"] != false
+            } else {
+                caps["queue"] == true
+            };
+            if mode == "queue" && !queue_available
+                || caps["sendModes"][mode] == false
+                || !matches!(body["mode"].as_str(), Some("send" | "queue" | "steer"))
+                || body["mode"] == "send" && current.running
+                || body["mode"] == "steer" && !current.running
                 || body["workMode"] == "plan" && caps["plan"] == false
                 || body["workMode"] == "goal" && caps["goal"] == false
                 || array(&body, "attachments").len() + array(&body, "references").len() > 10
@@ -805,6 +1049,22 @@ impl Engine {
                 command.path()
             };
         let (path, mut query) = adapters::route(session, action);
+        if command == SessionCommand::CliNetwork
+            && matches!(body["action"].as_str(), Some("status" | "forcePreview"))
+        {
+            // The reference uses POST for these read-only probes. Keep them
+            // usable after an unknown recovery without replaying that write.
+            let value = self.transport.post(&path, &query, &body).await?;
+            return Ok(BusinessReply {
+                outcome: OperationOutcome {
+                    id: id.into(),
+                    kind: OutcomeKind::Accepted,
+                    message: String::new(),
+                    created_session: None,
+                },
+                data: value.to_string(),
+            });
+        }
         if command == SessionCommand::SideChat {
             query.push(("view", "native".into()));
         }
@@ -851,7 +1111,10 @@ impl Engine {
         let result = self.transport.post(path, query, &body).await;
         let (outcome, data) = match result {
             Ok(value) => {
-                let accepted = acknowledged(action, &value);
+                let accepted = acknowledged(action, &value)
+                    && (action != "respond"
+                        || body["response"]["action"] != "skip"
+                        || value["status"] == "skipped");
                 (
                     OperationOutcome {
                         id: id.into(),
@@ -870,6 +1133,23 @@ impl Engine {
                     value.to_string(),
                 )
             }
+            // The pinned message-management contract validates its version,
+            // identity and mutation before replacing the durable queue. Its
+            // explicit 400 rejection is safe to re-edit after a fresh read.
+            // No other HTTP or transport failure proves non-submission.
+            Err(BridgeError::Http {
+                status: 400,
+                message,
+                ..
+            }) if action == "message-management" => (
+                OperationOutcome {
+                    id: id.into(),
+                    kind: OutcomeKind::NotSubmitted,
+                    message,
+                    created_session: None,
+                },
+                "{}".into(),
+            ),
             Err(error) => (unknown(id, &error.to_string()), "{}".into()),
         };
         self.store.finish(&outcome)?;
@@ -889,6 +1169,11 @@ fn acknowledged(action: &str, value: &Value) -> bool {
     if action == "respond" && value["status"] == "submitted" {
         return true;
     }
+    // Reading a sidebar capability or accepting dispatch does not confirm a
+    // native membership change. The pinned gateway requires read-back proof.
+    if action == "organization" {
+        return value["status"] == "confirmed";
+    }
     if value["ok"] == true
         || value["confirmed"] == true
         || value["applied"] == true
@@ -904,10 +1189,20 @@ fn acknowledged(action: &str, value: &Value) -> bool {
     {
         return true;
     }
-    if action.starts_with("terminal/") {
-        return value["id"].is_string()
-            || value["matches"].is_array()
-            || value["candidates"].is_array();
+    if let Some(operation) = action.strip_prefix("terminal/") {
+        return match operation {
+            "open" | "start" | "stop" => {
+                value["id"].is_string()
+                    || value["running"].is_boolean()
+                        && value["cursor"].as_u64().is_some()
+                        && value["output"].is_string()
+            }
+            "resize" => value["resized"] == true || value["id"].is_string(),
+            "close" => value["closed"] == true || value["id"].is_string(),
+            "input" => value["id"].is_string(),
+            "complete" => value["matches"].is_array() || value["candidates"].is_array(),
+            _ => false,
+        };
     }
     if action.starts_with("workspace/git-action/") {
         return value["version"].is_string();
@@ -919,14 +1214,31 @@ fn acknowledged(action: &str, value: &Value) -> bool {
         "rename" => value["title"].is_string(),
         "pin" => value["bridgePinned"].is_boolean() || value["pinned"].is_boolean(),
         "archive" => value["archived"].is_boolean(),
-        "organization" => value["available"].is_boolean(),
         "notifications" => value["requests"].is_string() && value["completion"].is_string(),
         "workspace/git-action" => value["version"].is_string(),
         "terminal" => {
             value["id"].is_string() || value["terminal"].is_object() || value["matches"].is_array()
         }
-        "side-chat" => value["id"].is_string() || value["side"].is_object(),
+        "side-chat" => {
+            value["id"].is_string() || value["side"].is_object() || value["closed"] == true
+        }
         "message-management" => value["version"].is_string() && value["queue"].is_array(),
+        "cli-network" => {
+            value["canRecover"].is_boolean()
+                || value["connected"].is_boolean()
+                || matches!(
+                    value["state"].as_str(),
+                    Some(
+                        "waiting"
+                            | "recovering"
+                            | "cancelled"
+                            | "complete"
+                            | "unknown"
+                            | "failed"
+                            | "superseded"
+                    )
+                )
+        }
         _ => false,
     }
 }
@@ -984,6 +1296,23 @@ fn gateway_write_path(provider: Provider, command: GatewayCommand) -> String {
 #[cfg(test)]
 mod pin_receipt_tests {
     use super::*;
+
+    #[test]
+    fn organization_requires_confirmed_membership_receipt() {
+        assert!(acknowledged(
+            "organization",
+            &serde_json::json!({"status":"confirmed"})
+        ));
+        for value in [
+            serde_json::json!({"available":true}),
+            serde_json::json!({"available":false}),
+            serde_json::json!({"accepted":true,"status":"submitted"}),
+            serde_json::json!({"ok":true}),
+            serde_json::json!({"status":"unknown"}),
+        ] {
+            assert!(!acknowledged("organization", &value));
+        }
+    }
 
     #[test]
     fn recognizes_desktop_pin_and_unpin_receipts() {

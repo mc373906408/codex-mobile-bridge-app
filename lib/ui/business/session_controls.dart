@@ -10,6 +10,10 @@ import 'model_settings.dart';
 import 'context_usage.dart';
 import 'skill_picker.dart';
 import 'session_permissions.dart';
+import 'message_management.dart';
+export 'message_management.dart';
+import 'session_notifications.dart';
+export 'session_notifications.dart';
 
 class SessionControlsPage extends StatefulWidget {
   const SessionControlsPage({super.key, required this.scope});
@@ -51,7 +55,9 @@ class _SessionControlsState extends State<SessionControlsPage> {
         children: [
           if (busy) const LinearProgressIndicator(),
           ListTile(
-            title: Text(words(context, '模型与思考强度', 'Model & reasoning')),
+            title: Text(
+              words(context, '模型与思考强度', 'Model and reasoning effort'),
+            ),
             subtitle: Text(
               '${scope.snapshot.model} · ${scope.snapshot.effort}',
             ),
@@ -62,16 +68,19 @@ class _SessionControlsState extends State<SessionControlsPage> {
           ),
           if (editing) ...[
             ListTile(
-              title: Text(words(context, '发送方式', 'Send mode')),
-              subtitle: Text(model.sendMode),
+              title: Text(words(context, '发送方式', 'Delivery mode')),
+              subtitle: Text(
+                model.effectiveFollowUp == 'steer'
+                    ? words(context, '补充当前任务', 'Steer current task')
+                    : words(context, '完成后发送', 'Send when done'),
+              ),
               onTap: busy
                   ? null
                   : () async {
                       final value = await chooseValue(
                         context,
-                        words(context, '发送方式', 'Send mode'),
+                        words(context, '发送方式', 'Delivery mode'),
                         {
-                          'send': words(context, '普通发送', 'Send'),
                           if (caps['queue'] != false)
                             'queue': words(context, '排队发送', 'Queue'),
                           if (scope.snapshot.capabilities.steer)
@@ -82,8 +91,11 @@ class _SessionControlsState extends State<SessionControlsPage> {
                             ),
                         },
                       );
-                      if (value != null && mounted) {
-                        model.setDraftOption('mode', value);
+                      if (value != null && mounted && scope.current) {
+                        model.setComposerPreferences(
+                          scope.session.computerId,
+                          model.composerPreferences.withFollowUp(value),
+                        );
                         setState(() {});
                       }
                     },
@@ -93,7 +105,7 @@ class _SessionControlsState extends State<SessionControlsPage> {
               subtitle: Text(
                 textValue(model.draftOptions['workMode'] ?? 'default'),
               ),
-              enabled: model.sendMode != 'steer',
+              enabled: model.composerSendMode != 'steer',
               onTap: busy
                   ? null
                   : () async {
@@ -165,14 +177,7 @@ class _SessionControlsState extends State<SessionControlsPage> {
             title: Text(
               words(context, '队列与未确认消息', 'Queued & unconfirmed messages'),
             ),
-            onTap: busy
-                ? null
-                : () => Navigator.push(
-                    context,
-                    MaterialPageRoute<void>(
-                      builder: (_) => MessageQueuePage(scope: scope),
-                    ),
-                  ),
+            onTap: busy ? null : () => openMessageManagement(context, scope),
           ),
           ContextUsageCard(state: state),
           if (caps['compact'] == true)
@@ -252,7 +257,7 @@ class _SessionControlsState extends State<SessionControlsPage> {
                             await goalAction('cancel', {});
                           }
                         }),
-                  child: Text(words(context, '关闭目标', 'Cancel goal')),
+                  child: Text(words(context, '关闭目标', 'Clear goal')),
                 ),
               ],
             ),
@@ -327,265 +332,5 @@ class _SessionControlsState extends State<SessionControlsPage> {
     );
   }
 
-  Future<void> notifications() async {
-    final value = await scope.read(SessionResource.notifications);
-    if (!mounted) return;
-    var watching = textValue(value['requests'] ?? 'inherit'),
-        complete = textValue(value['completion'] ?? 'inherit');
-    final save = await showDialog<bool>(
-      context: context,
-      builder: (dialog) => StatefulBuilder(
-        builder: (context, set) => AlertDialog(
-          title: Text(words(context, '聊天通知', 'Chat notifications')),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              DropdownButtonFormField<String>(
-                initialValue: watching,
-                decoration: InputDecoration(
-                  labelText: words(context, '请求处理通知', 'Request notifications'),
-                ),
-                items: [
-                  for (final entry in {
-                    'inherit': words(context, '跟随全局', 'Use global setting'),
-                    'on': words(context, '开启', 'On'),
-                    'off': words(context, '关闭', 'Off'),
-                  }.entries)
-                    DropdownMenuItem(
-                      value: entry.key,
-                      child: Text(entry.value),
-                    ),
-                ],
-                onChanged: (v) => set(() => watching = v!),
-              ),
-              const SizedBox(height: 16),
-              DropdownButtonFormField<String>(
-                initialValue: complete,
-                decoration: InputDecoration(
-                  labelText: words(
-                    context,
-                    '运行完成通知',
-                    'Completion notifications',
-                  ),
-                ),
-                items: [
-                  for (final entry in {
-                    'inherit': words(context, '跟随全局', 'Use global setting'),
-                    'on': words(context, '开启', 'On'),
-                    'off': words(context, '关闭', 'Off'),
-                  }.entries)
-                    DropdownMenuItem(
-                      value: entry.key,
-                      child: Text(entry.value),
-                    ),
-                ],
-                onChanged: (v) => set(() => complete = v!),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialog),
-              child: Text(words(context, '取消', 'Cancel')),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dialog, true),
-              child: Text(words(context, '保存', 'Save')),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (save == true) {
-      await scope.write(SessionCommand.notifications, {
-        'requests': watching,
-        'completion': complete,
-      });
-    }
-  }
-}
-
-class MessageQueuePage extends StatefulWidget {
-  const MessageQueuePage({super.key, required this.scope});
-  final SessionBusiness scope;
-  @override
-  State<MessageQueuePage> createState() => _MessageQueueState();
-}
-
-class _MessageQueueState extends State<MessageQueuePage> {
-  Json? data;
-  Object? error;
-  bool busy = false;
-  @override
-  void initState() {
-    super.initState();
-    load();
-  }
-
-  Future<void> load() async {
-    try {
-      final result = await widget.scope.read(SessionResource.messageManagement);
-      if (mounted) {
-        setState(() {
-          data = result;
-          error = null;
-        });
-      }
-    } catch (e) {
-      if (mounted) setState(() => error = e);
-    }
-  }
-
-  Future<void> change(String action, Json fields) async {
-    if (busy) return;
-    setState(() => busy = true);
-    try {
-      await widget.scope.write(SessionCommand.messageManagement, {
-        'action': action,
-        'version': data!['version'],
-        'expectedAccount': data!['draftAccountIdentity'],
-        ...fields,
-      });
-      await load();
-    } catch (e) {
-      if (mounted) showFailure(context, e);
-    } finally {
-      if (mounted) setState(() => busy = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final rows = jsonRows(data?['queue']),
-        caps = jsonObject(data?['capabilities']);
-    return Scaffold(
-      appBar: BridgeNavigationBar(
-        title: Text(words(context, '消息管理', 'Message management')),
-        actions: [
-          IconButton(
-            onPressed: busy ? null : load,
-            icon: const Icon(Icons.refresh),
-          ),
-        ],
-      ),
-      body: data == null
-          ? BusinessLoading(error: error, retry: load)
-          : ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                if (busy) const LinearProgressIndicator(),
-                if (error != null) Text(businessError(context, error)),
-                if (data!['reason'] != null) Text(textValue(data!['reason'])),
-                if (rows.isEmpty)
-                  Text(words(context, '当前没有待发送消息', 'No queued messages')),
-                for (var i = 0; i < rows.length; i++)
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          SelectableText(textValue(rows[i]['text'])),
-                          Wrap(
-                            children: [
-                              if (caps['withdraw'] != false)
-                                TextButton(
-                                  onPressed: busy
-                                      ? null
-                                      : () => change('withdraw', {
-                                          'id': rows[i]['id'],
-                                        }),
-                                  child: Text(words(context, '撤回', 'Withdraw')),
-                                ),
-                              if (caps['edit'] != false)
-                                TextButton(
-                                  onPressed: busy
-                                      ? null
-                                      : () async {
-                                          final text = await promptText(
-                                            context,
-                                            words(
-                                              context,
-                                              '编辑待发送消息',
-                                              'Edit queued message',
-                                            ),
-                                            initial: textValue(rows[i]['text']),
-                                            multiline: true,
-                                          );
-                                          if (text != null) {
-                                            await change('edit', {
-                                              'id': rows[i]['id'],
-                                              'text': text,
-                                              'editId': widget
-                                                  .scope
-                                                  .model
-                                                  .repository
-                                                  .newId(),
-                                            });
-                                          }
-                                        },
-                                  child: Text(words(context, '编辑', 'Edit')),
-                                ),
-                              if (caps['reorder'] != false) ...[
-                                for (final delta in [-1, 1])
-                                  IconButton(
-                                    icon: Icon(
-                                      delta < 0
-                                          ? Icons.arrow_upward
-                                          : Icons.arrow_downward,
-                                    ),
-                                    onPressed:
-                                        busy ||
-                                            i + delta < 0 ||
-                                            i + delta >= rows.length
-                                        ? null
-                                        : () {
-                                            final ids = rows
-                                                .map((r) => r['id'])
-                                                .toList();
-                                            final item = ids.removeAt(i);
-                                            ids.insert(i + delta, item);
-                                            change('reorder', {'ids': ids});
-                                          },
-                                  ),
-                              ],
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                for (final row in jsonRows(data!['unknown']))
-                  ListTile(
-                    title: Text(textValue(row['text'])),
-                    subtitle: Text(
-                      words(
-                        context,
-                        '结果未确认，不会自动重发',
-                        'Unconfirmed; will not be resent',
-                      ),
-                    ),
-                    trailing: TextButton(
-                      onPressed: busy
-                          ? null
-                          : () async {
-                              if (await confirmAction(
-                                context,
-                                words(context, '忽略记录？', 'Ignore record?'),
-                                words(
-                                  context,
-                                  '消息可能已送达，此操作不会撤回或重新发送。',
-                                  'The message may have arrived. This will neither withdraw nor resend it.',
-                                ),
-                              )) {
-                                await change('ignore', {'id': row['id']});
-                              }
-                            },
-                      child: Text(words(context, '忽略', 'Ignore')),
-                    ),
-                  ),
-              ],
-            ),
-    );
-  }
+  Future<void> notifications() => openSessionNotifications(context, scope);
 }

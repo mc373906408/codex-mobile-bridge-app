@@ -1,3 +1,5 @@
+import 'support/mobile_navigation.dart';
+
 import 'package:bridge_mobile/app.dart';
 import 'package:bridge_mobile/viewmodels/bridge_view_model.dart';
 import 'package:flutter/material.dart';
@@ -43,11 +45,17 @@ void main() {
           find.byTooltip(locale == 'zh' ? '返回首页' : 'Back to home'),
           findsNothing,
         );
-        expect(tester.getSize(computersTab).width, greaterThanOrEqualTo(48));
-        expect(tester.getSize(computersTab).height, greaterThanOrEqualTo(48));
+        expect(
+          tester.getSize(find.byKey(const Key('bridge-mobile-menu'))).width,
+          greaterThanOrEqualTo(48),
+        );
+        expect(
+          tester.getSize(find.byKey(const Key('bridge-mobile-menu'))).height,
+          greaterThanOrEqualTo(48),
+        );
         expect(tester.takeException(), isNull);
 
-        await tester.tap(computersTab);
+        await selectDestination(tester, 'computers');
         await tester.pumpAndSettle();
         expect(model.computer, computerA);
         await tester.scrollUntilVisible(computerCard, 160);
@@ -55,7 +63,7 @@ void main() {
         expect(repository.savedComputers, [computerA, computerB]);
         expect(repository.removedComputerIds, isEmpty);
         final connections = repository.connects;
-        await tester.tap(find.byKey(const ValueKey('tab-computers')));
+        await selectDestination(tester, 'computers');
         await tester.pumpAndSettle();
         expect(repository.connects, connections);
         expect(tester.takeException(), isNull);
@@ -84,7 +92,7 @@ void main() {
     // Complete the mock watch's close future outside the fake clock.
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('tab-computers')));
+    await selectDestination(tester, 'computers');
     await tester.pumpAndSettle();
 
     expect(model.computer, computerA);
@@ -115,7 +123,7 @@ void main() {
       expect(model.error, isNotNull);
       expect(model.authenticated, isFalse);
 
-      await tester.tap(find.byKey(const ValueKey('tab-computers')));
+      await selectDestination(tester, 'computers');
       await tester.pumpAndSettle();
       expect(computerCard, findsOneWidget);
       expect(model.error, isNotNull);
@@ -140,7 +148,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('home-button')), findsNothing);
     final connections = repository.connects;
-    await tester.tap(computersTab);
+    await selectDestination(tester, 'computers');
     await tester.pumpAndSettle();
     expect(model.computer, computerA);
     expect(model.busy, isTrue);

@@ -24,6 +24,13 @@ mixin _NativeConnections on _NativeBridgeState {
           client = opened;
           subscription = opened.watchConnection().listen(
             (state) {
+              if (const {
+                'login_required',
+                'entitlement_required',
+                'access_denied',
+              }.contains(state)) {
+                _invalidateArchiveAccess(computer.id);
+              }
               if (!started.isCompleted) started.complete();
               if (!cancelled) controller.add(state);
             },
@@ -136,7 +143,19 @@ mixin _NativeConnections on _NativeBridgeState {
         return;
       }
       if (_saved[id] == value) return;
+      String? identity(String? raw) {
+        if (raw == null) return null;
+        final data = jsonDecode(raw);
+        return data is Map && data['draft_identity'] is String
+            ? data['draft_identity'] as String
+            : null;
+      }
+
+      if (identity(_saved[id]) != identity(value)) {
+        _invalidateArchiveAccess(id);
+      }
       if (value == null) {
+        _invalidateArchiveAccess(id);
         await _secure.delete(key: _credentialKey(id));
       } else {
         await _secure.write(key: _credentialKey(id), value: value);
@@ -189,6 +208,14 @@ mixin _NativeConnections on _NativeBridgeState {
 
   @override
   Future<void> removeComputer(Computer computer) async {
+    await unlinkComputer(computer, eraseArchive: true);
+  }
+
+  @override
+  Future<void> unlinkComputer(
+    Computer computer, {
+    bool eraseArchive = false,
+  }) async {
     if (computer.connectionType == ConnectionType.relay) {
       throw StateError(
         'Cloud devices are managed by desktop connection permissions',
@@ -196,6 +223,7 @@ mixin _NativeConnections on _NativeBridgeState {
     }
     final id = computer.id;
     _removing.add(id);
+    _invalidateArchiveAccess(id);
     try {
       try {
         await _opening[id];
@@ -218,7 +246,7 @@ mixin _NativeConnections on _NativeBridgeState {
       }
       await _secure.delete(key: _credentialKey(id));
       if (computer.relay != null) await _previewStorage.remove(id);
-      await _database.removeComputer(id: id);
+      await _database.unlinkComputer(id: id, eraseArchive: eraseArchive);
       _clients.remove(id);
       _saved.remove(id);
       _credentialWrites.remove(id);

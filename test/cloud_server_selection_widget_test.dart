@@ -1,3 +1,5 @@
+import 'support/mobile_navigation.dart';
+
 import 'package:bridge_mobile/app.dart';
 import 'package:bridge_mobile/data/cloud_server.dart';
 import 'package:bridge_mobile/l10n/strings.dart';
@@ -137,7 +139,7 @@ void main() {
       await tester.pageBack();
       await tester.pumpAndSettle();
       expect(card, findsNothing);
-      await tester.tap(find.byKey(const ValueKey('tab-computers')));
+      await selectDestination(tester, 'computers');
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('saved-computers-menu')), findsNothing);
       tester.widget<CloudHome>(find.byType(CloudHome)).onComputer(old);

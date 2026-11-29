@@ -1,3 +1,5 @@
+import 'support/mobile_navigation.dart';
+
 import 'dart:async';
 
 import 'package:bridge_mobile/app.dart';
@@ -64,10 +66,7 @@ Finder iconButtonWithTooltip(String tooltip) => find.byWidgetPredicate(
 );
 
 void expectRefreshingList(Strings s) {
-  expect(find.text(s.t('Chats')), findsWidgets);
-  expect(find.text('Codex'), findsOneWidget);
-  expect(find.text('Claude'), findsNothing);
-  expect(find.text('DeepSeek'), findsNothing);
+  expect(find.byKey(const Key('provider-picker')), findsOneWidget);
   expect(find.byType(LinearProgressIndicator), findsOneWidget);
   expect(find.text(s.t('No conversations yet')), findsNothing);
   expect(
@@ -261,7 +260,7 @@ void main() {
       final selecting = model.selectComputer(target);
       await pumpConnectionFrame(tester);
       expectRefreshingList(const Strings(Locale('en')));
-      await tester.tap(find.byKey(const ValueKey('tab-computers')));
+      await selectDestination(tester, 'computers');
       await tester.pumpAndSettle();
       authReady.complete(authenticatedStatus);
       await selecting;

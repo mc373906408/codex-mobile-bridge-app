@@ -112,6 +112,7 @@ enum SessionCommand {
   editMessage,
   fork,
   cliNetwork,
+  revert,
 }
 
 /// Closed business resources. Callers cannot supply a URL, host, entry or IPC method.
@@ -137,4 +138,8 @@ enum SessionResource {
   messageManagement,
   tasks,
   cliNetwork,
+  visualization,
+  accountQuota,
+  historySync,
+  downloadInfo,
 }

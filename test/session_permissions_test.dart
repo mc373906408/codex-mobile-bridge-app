@@ -155,7 +155,7 @@ void main() {
         BridgeApp(repository: repository, viewModel: model),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Ask for approval'));
+      await tester.tap(find.byKey(const Key('composer-permissions')));
       await tester.pumpAndSettle();
       expect(
         find.byKey(const Key('session-permissions-dialog')),
@@ -172,7 +172,7 @@ void main() {
         },
       ]);
       expect(find.byKey(const Key('session-permissions-dialog')), findsNothing);
-      expect(find.text('Auto review'), findsOneWidget);
+      expect(find.byTooltip('Approve for me'), findsOneWidget);
       expect(find.text('Permissions updated'), findsOneWidget);
       await finish(tester, model);
     },
@@ -235,7 +235,7 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.text('Permission change submitted. Waiting for confirmation.'),
+        find.text('Permissions submitted. Waiting for desktop confirmation.'),
         findsOneWidget,
       );
       expect(find.text('Permissions updated'), findsNothing);

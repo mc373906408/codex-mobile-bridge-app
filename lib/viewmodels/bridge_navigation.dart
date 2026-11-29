@@ -39,6 +39,9 @@ extension BridgeNavigation on BridgeViewModel {
     _pendingNotification = null;
     _draftTimer?.cancel();
     _searchTimer?.cancel();
+    _invalidateOlderRead();
+    _setHistoryOffline(false);
+    _discardChatArchive();
     computer = null;
     selected = null;
     snapshot = null;
@@ -80,6 +83,9 @@ extension BridgeNavigation on BridgeViewModel {
     }
     _clearRecoveredReadError(_watchErrorRevision);
     _watchErrorRevision = null;
+    _invalidateOlderRead();
+    _setHistoryOffline(false);
+    _discardChatArchive();
     _clearSnapshotNotice();
     selected = null;
     snapshot = null;
@@ -124,6 +130,9 @@ extension BridgeNavigation on BridgeViewModel {
     final generation = ++_connectionGeneration;
     ++_listGeneration;
     ++_selectionGeneration;
+    _invalidateOlderRead();
+    _setHistoryOffline(false);
+    _discardChatArchive();
     if (!value) {
       await _connectionWatch?.cancel();
       _connectionWatch = null;

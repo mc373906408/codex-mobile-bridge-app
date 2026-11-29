@@ -38,6 +38,7 @@ dependencies:
   image: ^4.12.0
   mobile_scanner: any
   flutter_markdown_plus: any
+  flutter_svg: ^2.3.2
   path_provider: any
   crypto: any
 
@@ -52,7 +53,6 @@ dependencies:
   pdfrx: ^2.12.0
   share_plus: ^13.3.1
   flutter_math_fork: ^0.7.4
-  flutter_highlight: ^0.7.0
   markdown: ^7.3.1
 
 dev_dependencies:
@@ -82,7 +82,9 @@ flutter:
   uses-material-design: true
   assets:
     - assets/client-icons/
+    - assets/composer-icons/
     - assets/preview/mermaid/
+    - assets/preview/visualize/
     - LICENSE
     - NOTICE
     - assets/fonts/ibmplexsans-OFL.txt

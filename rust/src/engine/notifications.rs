@@ -104,6 +104,7 @@ fn notification_session(computer: &Computer, event: &Value) -> Option<SessionRef
         "claude" => Provider::Claude,
         "deepseek" => Provider::Deepseek,
         "zcode" => Provider::Zcode,
+        "antigravity" => Provider::Antigravity,
         _ => Provider::Codex,
     };
     let entry = if !client.is_empty() && client != provider.slug() {

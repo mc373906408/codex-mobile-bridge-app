@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/fake_repository.dart';
+import 'support/mobile_navigation.dart';
 
 void main() {
   testWidgets('native welcome has a private connection flow', (tester) async {
@@ -86,7 +87,10 @@ void main() {
       await tester.enterText(find.byKey(const Key('composer')), text);
       await tester.pump(const Duration(milliseconds: 300));
       expect(model.draftText, text);
-      expect(find.text('发送 ↑').hitTestable(), findsOneWidget);
+      expect(
+        find.byKey(const Key('composer-submit')).hitTestable(),
+        findsOneWidget,
+      );
       expect(
         tester.getRect(find.byKey(const Key('composer'))).bottom,
         lessThanOrEqualTo(400),
@@ -116,8 +120,7 @@ void main() {
       BridgeApp(repository: repository, viewModel: model),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Settings'));
-    await tester.pumpAndSettle();
+    await selectDestination(tester, 'settings');
     expect(find.text('Computer features & settings'), findsNothing);
     expect(find.text('Chat appearance & fonts'), findsOneWidget);
     expect(tester.takeException(), isNull);

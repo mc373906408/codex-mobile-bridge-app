@@ -18,6 +18,8 @@ Future<File> downloadWorkspace(
   required bool Function() active,
   required void Function(int received, int total) progress,
   bool restart = false,
+  bool hostScope = false,
+  bool preview = false,
 }) async {
   final scope = jsonEncode([
     snapshot.session.computerId,
@@ -28,6 +30,8 @@ Future<File> downloadWorkspace(
     snapshot.accountIdentity,
     path,
     archive,
+    if (hostScope) 'host',
+    if (preview) 'preview',
   ]);
   final key = sha256.convert(utf8.encode(scope)).toString();
   if (!_activeDownloads.add(key)) {
@@ -62,18 +66,26 @@ Future<File> downloadWorkspace(
       await file.setPosition(offset);
       while (total < 0 || offset < total) {
         if (!active()) throw StateError('Download paused');
-        final chunk = await repository.downloadChunk(
-          snapshot,
-          path,
-          archive,
-          offset,
-          etag,
-        );
+        final read = hostScope
+            ? repository.downloadHostChunk
+            : repository.downloadChunk;
+        final chunk = preview
+            ? await repository.previewFileChunk(
+                snapshot,
+                path,
+                offset,
+                etag,
+                hostScope: hostScope,
+              )
+            : await read(snapshot, path, archive, offset, etag);
         if (!active()) throw StateError('Download paused');
         if (chunk.offset != offset || total >= 0 && total != chunk.total) {
           throw StateError('File changed; restart this download');
         }
         total = chunk.total;
+        if (preview && (archive || total > 20 * 1024 * 1024)) {
+          throw StateError('PDF exceeds the online preview limit');
+        }
         etag = chunk.etag;
         await file.writeFrom(chunk.data);
         await file.flush();

@@ -1,8 +1,95 @@
 part of 'bridge_view_model.dart';
 
 extension BridgeSessionList on BridgeViewModel {
-  DateTime? lastMessageTime(SessionSummary row) {
+  List<String> clientListPreviewTitles(ClientInfo client) =>
+      foreground && authenticated && client.enabled && client.readable
+      ? _clientListTitles[clientNavigationKey(client)] ?? const []
+      : const [];
+
+  Future<void> _prefetchClientLists() async {
+    final target = computer;
+    if (_disposed ||
+        target == null ||
+        !foreground ||
+        !authenticated ||
+        relayRecovering ||
+        selected != null ||
+        provider == Provider.codex) {
+      return;
+    }
+    final connection = _connectionGeneration, preview = _chatPreviewGeneration;
+    final now = DateTime.now();
+    bool current() =>
+        !_disposed &&
+        foreground &&
+        authenticated &&
+        !relayRecovering &&
+        computer == target &&
+        connection == _connectionGeneration &&
+        preview == _chatPreviewGeneration;
+    await Future.wait([
+      for (final client in clients)
+        if (client.provider != Provider.codex &&
+            client.enabled &&
+            client.readable &&
+            decodeSessionMetadata(client.metadata)['operationUncertain'] !=
+                true &&
+            (client.provider != provider || client.entry != entry))
+          Future<void>(() async {
+            final key = clientNavigationKey(client);
+            final last = _clientListPrefetchAt[key];
+            if (!current() ||
+                last != null &&
+                    now.difference(last) < const Duration(seconds: 30)) {
+              return;
+            }
+            _clientListPrefetchAt[key] = now;
+            try {
+              final page = await repository.sessionsForEntry(
+                target,
+                client.provider,
+                client.entry,
+                '',
+                0,
+                'all',
+                false,
+              );
+              if (!current() ||
+                  !clients.any(
+                    (value) =>
+                        clientNavigationKey(value) == key &&
+                        value.enabled &&
+                        value.readable,
+                  )) {
+                return;
+              }
+              _clientListTitles[key] = List.unmodifiable(
+                page.sessions
+                    .where(
+                      (row) =>
+                          row.session.computerId == target.id &&
+                          row.session.provider == client.provider &&
+                          row.session.entry == client.entry &&
+                          decodeSessionMetadata(row.metadata)['archived'] !=
+                              true,
+                    )
+                    .take(30)
+                    .map((row) => row.title),
+              );
+              _notify();
+            } catch (_) {
+              // Passive titles do not change the active list or its error state.
+            }
+          }),
+    ]);
+  }
+
+  DateTime? lastUserInputTime(SessionSummary row) {
     if (!authenticated || row.session.computerId != computer?.id) return null;
+    final native = parseNativeChatTime(
+      decodeSessionMetadata(row.metadata)['lastUserInputAt'],
+    );
+    if (native != null) return native;
     final known = _listMessageTimes[row.session];
     return known?.$1 == sessionListRevision(row) ? known?.$2 : null;
   }
@@ -12,7 +99,7 @@ extension BridgeSessionList on BridgeViewModel {
     final row = sessions.where((row) => row.session == session).firstOrNull;
     _listMessageTimes.remove(session);
     if (row == null || snapshot.accountIdentity.isEmpty) return;
-    if (lastSnapshotMessageTime(snapshot) case final time?) {
+    if (lastSnapshotUserInputTime(snapshot) case final time?) {
       _listMessageTimes[session] = (sessionListRevision(row), time);
       if (_listMessageTimes.length > 500) {
         _listMessageTimes.remove(_listMessageTimes.keys.first);
@@ -223,6 +310,7 @@ extension BridgeSessionList on BridgeViewModel {
     final selectedEntry = entry;
     final previousError = _sessionListErrorRevision;
     _readAccounts.clear();
+    _pinAccounts.clear();
     loading = true;
     _notify();
     try {
@@ -253,6 +341,29 @@ extension BridgeSessionList on BridgeViewModel {
       availableSources = List.unmodifiable(page.availableSources);
       notice = page.notice.isEmpty ? null : page.notice;
       environmentIssues = List.unmodifiable(page.environmentIssues);
+      if (selectedProvider != Provider.codex && !archived) {
+        final client = clients
+            .where(
+              (client) =>
+                  client.provider == selectedProvider &&
+                  client.entry == selectedEntry,
+            )
+            .firstOrNull;
+        if (client != null) {
+          final key = clientNavigationKey(client);
+          _clientListTitles[key] = List.unmodifiable(
+            sessions
+                .where(
+                  (row) =>
+                      decodeSessionMetadata(row.metadata)['archived'] != true,
+                )
+                .take(30)
+                .map((row) => row.title),
+          );
+          _clientListPrefetchAt[key] = DateTime.now();
+        }
+      }
+      unawaited(_prefetchClientLists());
       unawaited(_verifyReadSessions(generation, connection));
       _clearRecoveredReadError(previousError);
       _sessionListErrorRevision = null;
@@ -272,7 +383,9 @@ extension BridgeSessionList on BridgeViewModel {
 
   Future<void> _verifyReadSessions(int generation, int connection) async {
     final rows = sessions
-        .where((row) => _readMarkerAccount(row) != null)
+        .where(
+          (row) => _readMarkerAccount(row) != null || _hasLocalPin(row.session),
+        )
         .iterator;
     final previewGeneration = _chatPreviewGeneration;
     bool current() =>

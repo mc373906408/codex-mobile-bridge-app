@@ -97,6 +97,8 @@ String? _messageKey(Object error) {
   }
   final http = RegExp(r'^Gateway error \((\d{3})\):').firstMatch(message);
   if (http != null) {
+    final body = message.substring(http.end).trim();
+    if (body == '请求失败' || body == 'Request failed') return 'Request failed';
     // Gateway bodies may contain diagnostics or secrets, not localized UI copy.
     return switch (int.parse(http.group(1)!)) {
       400 || 422 => 'The gateway rejected the request. Check your input.',
@@ -142,6 +144,7 @@ String _unwrap(String value) {
 // Only known application messages are displayed; unknown diagnostics stay out
 // of the UI in both languages. Conversation content is not passed through here.
 const _messages = <String, String>{
+  'Request failed': '请求失败',
   'Connection changed; reopen this page': '连接已变化，请重新打开此页面。',
   'Account changed; reopen this page': '账号已变化，请重新打开此页面。',
   'Model account changed; reopen settings': '模型所属账号已变化，请重新打开设置。',

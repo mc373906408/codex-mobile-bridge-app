@@ -28,16 +28,22 @@ void main() {
     () {
       final instant = DateTime.utc(2026, 11, 20, 8, 23);
       final millis = instant.millisecondsSinceEpoch;
-      for (final value in [
-        millis,
-        millis ~/ 1000,
-        '$millis',
-        '"${instant.toIso8601String()}"',
-      ]) {
-        expect(parseSessionTime(value)?.toUtc(), instant);
+      for (final value in [millis, instant.toIso8601String()]) {
+        expect(parseNativeChatTime(value)?.toUtc(), instant);
       }
-      for (final value in [null, 'null', '', 'bad', double.nan, 0, -1, 1e30]) {
-        expect(parseSessionTime(value), isNull);
+      for (final value in [
+        null,
+        'null',
+        '',
+        'bad',
+        '$millis',
+        '2026-11-20T08:23:00',
+        double.nan,
+        0,
+        -1,
+        1e30,
+      ]) {
+        expect(parseNativeChatTime(value), isNull);
       }
       final row = SessionSummary(
         session: sessionA,
@@ -48,16 +54,12 @@ void main() {
         backend: '',
         metadata: jsonEncode({'updated_at_ms': millis, 'recency': millis + 9}),
       );
-      expect(
-        sessionUpdateTime(row, decodeSessionMetadata(row.metadata))?.toUtc(),
-        instant,
-      );
       expect(sessionListRevision(row), '$millis');
     },
   );
 
   test(
-    'tool activity and older timestamps do not impersonate the last message',
+    'assistant replies and tool activity do not impersonate the last input',
     () {
       final value = snapshotFor(
         sessionA,
@@ -68,14 +70,14 @@ void main() {
         ],
       );
       expect(
-        lastSnapshotMessageTime(value)?.toUtc(),
-        DateTime.utc(2026, 11, 20, 2),
+        lastSnapshotUserInputTime(value)?.toUtc(),
+        DateTime.utc(2026, 11, 20, 1),
       );
       expect(
-        lastSnapshotMessageTime(
+        lastSnapshotUserInputTime(
           snapshotFor(
             sessionA,
-            messages: [...value.history.messages, _message('assistant', null)],
+            messages: [...value.history.messages, _message('user', null)],
           ),
         ),
         isNull,
@@ -88,15 +90,16 @@ void main() {
     () async {
       const oldTime = '2026-11-20T08:23:00Z';
       const newTime = '2026-11-20T08:24:00Z';
-      SessionSummary row(String time) => SessionSummary(
+      SessionSummary row(String time, {String? input}) => SessionSummary(
         session: sessionA,
-        title: 'Conversation',
+        title: 'Conversation content',
         cwd: '/work/bridge',
         updatedAt: '',
         status: 'idle',
         backend: 'desktop',
         metadata: jsonEncode({
           'updated_at_ms': DateTime.parse(time).millisecondsSinceEpoch,
+          'lastUserInputAt': ?input,
         }),
       );
       var latest = row(oldTime);
@@ -105,10 +108,7 @@ void main() {
           return SessionPage(sessions: [latest], notice: '', nextOffset: null);
         }
         ..onSnapshot = (_) async {
-          return snapshotFor(
-            sessionA,
-            messages: [_message('assistant', oldTime)],
-          );
+          return snapshotFor(sessionA, messages: [_message('user', oldTime)]);
         };
       final model = BridgeViewModel(repository);
       addTearDown(model.dispose);
@@ -117,16 +117,20 @@ void main() {
       await model.openListedSession(latest);
       await model.backToSessions();
       expect(model.isSessionRead(sessionA), isTrue);
-      expect(model.lastMessageTime(latest)?.toUtc(), DateTime.parse(oldTime));
+      expect(model.lastUserInputTime(latest)?.toUtc(), DateTime.parse(oldTime));
 
       latest = row(newTime);
       await model.refreshSessions();
       expect(model.isSessionRead(sessionA), isFalse);
-      expect(model.lastMessageTime(latest), isNull);
+      expect(model.lastUserInputTime(latest), isNull);
       repository.onSnapshot = (_) async =>
-          snapshotFor(sessionA, messages: [_message('assistant', newTime)]);
+          snapshotFor(sessionA, messages: [_message('user', newTime)]);
       await model.prefetchListedSessions([latest]);
-      expect(model.lastMessageTime(latest)?.toUtc(), DateTime.parse(newTime));
+      expect(model.lastUserInputTime(latest)?.toUtc(), DateTime.parse(newTime));
+      expect(
+        model.lastUserInputTime(row(newTime, input: oldTime))?.toUtc(),
+        DateTime.parse(oldTime),
+      );
       expect(model.isSessionRead(sessionA), isFalse);
     },
   );
@@ -160,21 +164,17 @@ void main() {
           BridgeApp(repository: repository, viewModel: model),
         );
         final tile = find.byType(SessionListTile);
-        final context = tester.element(tile);
-        final localizations = MaterialLocalizations.of(context);
         final prefixedTime = find.descendant(
           of: tile,
           matching: find.textContaining(RegExp(r'^(更新|Updated)\s')),
         );
-        expect(tester.widget<SessionListTile>(tile).messageTime, isNull);
+        expect(tester.widget<SessionListTile>(tile).userInputTime, isNull);
         expect(
           find.descendant(
             of: tile,
-            matching: find.text(
-              localizations.formatCompactDate(DateTime(2026, 10, 28)),
-            ),
+            matching: find.textContaining(RegExp(r'\d{2}:\d{2} \d{2}/\d{2}')),
           ),
-          findsOneWidget,
+          findsNothing,
         );
         expect(prefixedTime, findsNothing);
 
@@ -183,29 +183,19 @@ void main() {
         response.complete(
           snapshotFor(
             sessionA,
-            messages: [_message('assistant', instant.toIso8601String())],
+            messages: [_message('user', instant.toUtc().toIso8601String())],
           ),
         );
         await tester.pumpAndSettle();
         expect(
-          tester.widget<SessionListTile>(tile).messageTime?.toUtc(),
+          tester.widget<SessionListTile>(tile).userInputTime?.toUtc(),
           instant.toUtc(),
         );
         expect(
-          find.descendant(
-            of: tile,
-            matching: find.text(
-              localizations.formatTimeOfDay(
-                TimeOfDay.fromDateTime(instant),
-                alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(
-                  context,
-                ),
-              ),
-            ),
-          ),
+          find.descendant(of: tile, matching: find.text(chatListTime(instant))),
           findsOneWidget,
         );
-        final timeLabel = language == 'zh' ? '最后一条消息:' : 'Last message:';
+        final timeLabel = language == 'zh' ? '最后一次输入:' : 'Last user input:';
         expect(
           find.byWidgetPredicate(
             (widget) =>

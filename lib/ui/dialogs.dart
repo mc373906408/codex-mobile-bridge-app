@@ -40,57 +40,61 @@ Future<void> removeComputerDialog(
       computer.connectionType == ConnectionType.relay) {
     return;
   }
+  var eraseArchive = false;
   final confirmed = await showDialog<bool>(
     context: context,
-    builder: (context) => AlertDialog(
-      key: const Key('remove-connection-dialog'),
-      scrollable: true,
-      title: Text(s.t('Remove connection')),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            model.computerName(computer),
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
-          const SizedBox(height: 4),
-          Text(cloudServerLabel(computer.relay?.origin ?? computer.baseUrl, s)),
-          const SizedBox(height: 20),
-          Text(
-            s.t(
-              'Remove the saved connection, credentials, drafts and pending records from this phone?',
+    builder: (context) => StatefulBuilder(
+      builder: (context, update) => AlertDialog(
+        key: const Key('remove-connection-dialog'),
+        scrollable: true,
+        title: Text(s.zh ? '移除这台电脑？' : 'Remove this computer?'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              model.computerName(computer),
+              style: Theme.of(context).textTheme.titleMedium,
             ),
-          ),
-          const SizedBox(height: 12),
-          Text(
-            s.t(
-              'The gateway and conversations on your computer are not deleted.',
+            const SizedBox(height: 4),
+            Text(
+              cloudServerLabel(computer.relay?.origin ?? computer.baseUrl, s),
             ),
+            const SizedBox(height: 20),
+            Text(
+              s.zh ? '清除本机保存的连接和登录状态，电脑上的聊天不受影响。' : 'Remove the saved connection and sign-in on this device. Chats on the computer are not affected.',
+            ),
+            CheckboxListTile(
+              key: const Key('erase-offline-cache'),
+              contentPadding: EdgeInsets.zero,
+              value: eraseArchive,
+              onChanged: (value) => update(() => eraseArchive = value == true),
+              title: Text(s.zh ? '同时删除缓存' : 'Also delete cached chats'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            autofocus: true,
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(s.t('Cancel')),
+          ),
+          FilledButton(
+            key: const Key('confirm-remove-connection'),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(s.t('Remove')),
           ),
         ],
       ),
-      actions: [
-        TextButton(
-          autofocus: true,
-          onPressed: () => Navigator.pop(context, false),
-          child: Text(s.t('Cancel')),
-        ),
-        FilledButton(
-          key: const Key('confirm-remove-connection'),
-          style: FilledButton.styleFrom(
-            backgroundColor: Theme.of(context).colorScheme.error,
-            foregroundColor: Theme.of(context).colorScheme.onError,
-          ),
-          onPressed: () => Navigator.pop(context, true),
-          child: Text(s.t('Remove')),
-        ),
-      ],
     ),
   );
   if (confirmed != true || !context.mounted) return;
   try {
-    await model.removeComputer(computer);
+    await model.removeComputer(computer, eraseArchive: eraseArchive);
   } catch (error) {
     model.reportError(error);
   }

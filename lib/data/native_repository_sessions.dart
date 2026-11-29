@@ -60,6 +60,52 @@ mixin _NativeSessions on _NativeBridgeState {
   Future<void> saveDraft(SessionRef session, String account, Draft draft) =>
       _database.saveDraft(session: session, account: account, draft: draft);
   @override
+  bool get supportsOfflineDelivery => true;
+  @override
+  Future<bool> verifyOfflineDelivery(SessionRef session, String account) =>
+      _call(
+        session.computerId,
+        (client) =>
+            client.verifyOfflineDelivery(session: session, account: account),
+      );
+  @override
+  Future<List<OfflineMessage>> offlineMessages(
+    SessionRef session,
+    String account,
+  ) => _database.offlineMessages(session: session, account: account);
+  @override
+  Future<int> enqueueOffline(
+    SessionRef session,
+    String account,
+    Draft draft,
+    String locale,
+  ) => _database.enqueueOffline(
+    session: session,
+    account: account,
+    draft: draft,
+    locale: locale,
+  );
+  @override
+  Future<void> changeOffline(
+    SessionRef session,
+    String account,
+    String id,
+    String? text,
+  ) => _database.changeOffline(
+    session: session,
+    account: account,
+    id: id,
+    text: text,
+  );
+  @override
+  Future<bool> flushOfflineDelivery(Computer computer) =>
+      _call(computer.id, (client) => client.flushOfflineDelivery());
+  @override
+  Future<void> cancelOfflineDelivery(Computer computer) async {
+    await _clients[computer.id]?.cancelOfflineDelivery();
+  }
+
+  @override
   Future<List<PendingOperation>> pending(SessionRef session, String account) =>
       _database.pending(session: session, account: account);
   @override

@@ -1,13 +1,17 @@
+import '../design/viewport_panel_anchor.dart';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../../data/bridge_repository.dart';
 import '../../data/chat_attachment_preparation.dart';
+import '../../data/composer_preferences.dart';
+import '../../data/chat_quota.dart';
 import '../../l10n/strings.dart';
-import '../design/bridge_theme.dart';
 import '../dialogs.dart';
 
 import 'dart:typed_data';
+import 'dart:async';
 
 import 'package:file_picker/file_picker.dart';
 
@@ -22,9 +26,23 @@ import '../business/session_actions.dart';
 import '../business/common.dart';
 import '../business/approval_page.dart';
 import '../business/workspace_tools.dart';
+import '../business/tasks_panel.dart';
+import '../business/git_panel.dart';
 import '../business/skill_picker.dart';
 import '../business/session_permissions.dart';
+import '../business/session_controls.dart';
+import '../design/selection_controls.dart';
 import '../business/context_usage.dart';
+import '../business/composer_toolbar.dart';
+import '../business/composer_quotes.dart';
+
+import 'dart:convert';
+
+import '../business/chat_quota.dart';
+import '../business/offline_outbox.dart';
+import '../business/offline_status.dart';
+import '../business/archived_attachment.dart';
+import '../business/turn_completion.dart';
 import 'chat_transcript.dart';
 
 class ChatPage extends StatefulWidget {
@@ -33,28 +51,45 @@ class ChatPage extends StatefulWidget {
     required this.model,
     required this.strings,
     required this.showBack,
+    this.menu,
   });
   final BridgeViewModel model;
   final Strings strings;
   final bool showBack;
+  final Widget? menu;
   @override
   State<ChatPage> createState() => ChatPageState();
 }
 
 class ChatPageState extends State<ChatPage> {
+  final _gitPanel = GlobalKey<GitPanelState>();
+  final _agentsPanel = GlobalKey<TasksPanelState>();
   final _input = TextEditingController();
+  final _inputFocus = FocusNode();
+  final _workspaceScroll = ScrollController();
   (int, SessionRef?, String?, String?)? _transcriptScope;
   SessionBusiness? _workspaceScope;
   WorkspaceTool? _activeTool;
+  final _fileTabs = <String, (String, Widget)>{};
+  final _sideTabs = <SessionRef, String>{};
+  final _sideAccounts = <SessionRef, String>{};
+  String? _activeFile;
+  SessionRef? _returningParent;
+  bool _preferSplit = false;
   final _workspaceTabs = <WorkspaceTool>{};
   final _mountedTools = <WorkspaceTool>{};
+  String _terminalState = 'connecting';
   final _toolKeys = {
     for (final tool in WorkspaceTool.values) tool: GlobalKey(),
   };
   bool _choosingTool = false, _chatVisible = true;
   late final SessionRef? Function() _activityVisibility;
   bool _pickingAttachment = false, _composerCollapsed = false;
-  final _expandedActivities = <String>{};
+  final _expandedTurns = <(String, String?)>{};
+  Key? _processReadingAnchor;
+  Set<(String, String?)> _foldableTurns = {};
+  bool _selectingMessage = false;
+  String? _dismissedNotice;
   ({SessionSnapshot target, String name, bool image})? _pendingAttachment;
   @override
   void initState() {
@@ -75,6 +110,8 @@ class ChatPageState extends State<ChatPage> {
       widget.model.visibleActivitySession = null;
     }
     _input.dispose();
+    _inputFocus.dispose();
+    _workspaceScroll.dispose();
     _workspaceScope?.dispose();
     super.dispose();
   }
@@ -85,6 +122,19 @@ class ChatPageState extends State<ChatPage> {
   void _updateWorkspace(SessionSnapshot? snapshot) {
     final scope = _workspaceScope;
     final model = widget.model;
+    if (scope?.current == true &&
+        model.selected != null &&
+        (_sideTabs.containsKey(model.selected) ||
+            _returningParent == model.selected && snapshot == null) &&
+        (snapshot == null ||
+            !_sideAccounts.containsKey(snapshot.session) ||
+            _sideAccounts[snapshot.session] == snapshot.accountIdentity)) {
+      if (snapshot != null) {
+        _sideAccounts[snapshot.session] = snapshot.accountIdentity;
+      }
+      return;
+    }
+    if (snapshot?.session == _returningParent) _returningParent = null;
     if (snapshot == null ||
         scope?.session != snapshot.session ||
         scope?.snapshot.accountIdentity != snapshot.accountIdentity ||
@@ -94,7 +144,13 @@ class ChatPageState extends State<ChatPage> {
           ? null
           : SessionBusiness(model, snapshot);
       _activeTool = null;
+      _activeFile = null;
+      _fileTabs.clear();
+      _sideTabs.clear();
+      _sideAccounts.clear();
+      _returningParent = null;
       _mountedTools.clear();
+      _terminalState = 'connecting';
       _workspaceTabs.clear();
       if (snapshot != null) {
         final saved = jsonObject(
@@ -132,8 +188,6 @@ class ChatPageState extends State<ChatPage> {
           !mounted ||
           _workspaceScope != scope ||
           generation != widget.model.selectionGeneration ||
-          widget.model.snapshot?.accountIdentity !=
-              scope.snapshot.accountIdentity ||
           !scope.current ||
           !tool.available(scope)) {
         return;
@@ -149,15 +203,86 @@ class ChatPageState extends State<ChatPage> {
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _activeTool = tool;
+      _activeFile = null;
       if (tool != null) _mountedTools.add(tool);
     });
-    if (tool != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        final context = _toolKeys[tool]?.currentContext;
-        if (mounted && _activeTool == tool && context != null) {
-          Scrollable.ensureVisible(context);
-        }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _workspaceScroll.hasClients) _workspaceScroll.jumpTo(0);
+    });
+  }
+
+  bool backFromWorkspace() {
+    if (_activeTool == WorkspaceTool.subagents &&
+        _agentsPanel.currentState?.closeDetail() == true) {
+      return true;
+    }
+    if (_activeTool == WorkspaceTool.git &&
+        _gitPanel.currentState?.closeDetail() == true) {
+      return true;
+    }
+    if (_activeFile != null) {
+      _selectTool(
+        _workspaceTabs.contains(WorkspaceTool.files)
+            ? WorkspaceTool.files
+            : null,
+      );
+      return true;
+    }
+    if (_activeTool == null && _sideTabs.containsKey(widget.model.selected)) {
+      unawaited(_selectParent());
+      return true;
+    }
+    if (_activeTool == null) return false;
+    _selectTool(null);
+    return true;
+  }
+
+  Future<void> _selectParent() async {
+    final scope = _workspaceScope;
+    final model = widget.model;
+    if (scope == null || !scope.current || model.busy) return;
+    _selectTool(null);
+    if (model.selected == scope.session) return;
+    try {
+      await scope.verify();
+      if (!mounted || _workspaceScope != scope || model.busy) return;
+      _returningParent = scope.session;
+      await model.openSession(scope.session);
+      if (_returningParent == scope.session) _returningParent = null;
+    } catch (error) {
+      if (mounted) showFailure(context, error);
+    }
+  }
+
+  Future<void> _openSide(
+    SessionBusiness scope,
+    SessionRef target,
+    String title,
+  ) async {
+    final model = widget.model;
+    if (!scope.current ||
+        _workspaceScope != scope ||
+        model.busy ||
+        target.environment != scope.session.environment) {
+      return;
+    }
+    try {
+      await scope.verify();
+      if (!mounted ||
+          !scope.current ||
+          _workspaceScope != scope ||
+          model.busy) {
+        return;
+      }
+      setState(() {
+        _sideTabs[target] = title;
       });
+      _selectTool(null);
+      if (model.selected != target) {
+        await model.openSession(target, activate: true);
+      }
+    } catch (error) {
+      if (mounted) showFailure(context, error);
     }
   }
 
@@ -166,6 +291,7 @@ class ChatPageState extends State<ChatPage> {
     setState(() {
       _workspaceTabs.remove(tool);
       _mountedTools.remove(tool);
+      if (tool == WorkspaceTool.terminal) _terminalState = 'connecting';
     });
     _rememberWorkspaceTabs(scope);
   }
@@ -190,13 +316,32 @@ class ChatPageState extends State<ChatPage> {
     if (!tools.contains(_activeTool)) _activeTool = null;
     _mountedTools.retainAll(tools);
     final activeTool = _activeTool;
-    final split = activeTool != null && constraints.maxWidth >= 1000;
-    final chatVisible = activeTool == null || split;
+    final splitEligible = constraints.maxWidth >= 720;
+    final split =
+        (activeTool != null || _activeFile != null) &&
+        splitEligible &&
+        _preferSplit;
+    final chatVisible = activeTool == null && _activeFile == null || split;
     _chatVisible = chatVisible;
     final syncing = current == null && model.loadingHistory;
     final colors = Theme.of(context).colorScheme;
     final viewport = MediaQuery.of(context);
     final compactInput = constraints.maxHeight < 500;
+    final preferences = model.composerPreferences;
+    final composerMode = model.composerSendMode;
+    final localCompose = model.offlineComposer || model.isReadingOffline;
+    final composerPlaceholder = localCompose
+        ? model.offlineComposer
+              ? words(
+                  context,
+                  '离线撰写，联网后发送',
+                  'Write offline, send when connected',
+                )
+              : words(context, '离线撰写草稿', 'Write an offline draft')
+        : composerMode == 'queue'
+        ? words(context, '完成后发送 · 输入 / 查看指令', 'Send when done · / commands')
+        : words(context, '继续这条聊天 · 输入 / 查看指令', 'Continue chat · / commands');
+    final controls = _composerControls(context, current, composerPlaceholder);
     final transcriptScope = (
       model.selectionGeneration,
       session,
@@ -205,12 +350,103 @@ class ChatPageState extends State<ChatPage> {
     );
     if (_transcriptScope != transcriptScope) {
       _transcriptScope = transcriptScope;
-      _expandedActivities.clear();
+      _expandedTurns.clear();
+      _foldableTurns = {};
+      _selectingMessage = false;
+      _dismissedNotice = null;
     }
-    final transcript = groupTranscriptRows(
-      preview?.messages ?? model.messages,
-      ChatAppearanceScope.of(context),
+    final notice = model.notice;
+    if (notice != _dismissedNotice) _dismissedNotice = null;
+    final offline = model.isReadingOffline;
+    final archiveKeys = model.archivedHistoryKeys;
+    final messages = preview?.messages ?? model.transcriptMessages;
+    final appearance = ChatAppearanceScope.of(context);
+    final turns = TurnCompletion.project(messages);
+    final foldableTurns = turns
+        .where((turn) => turn.foldable)
+        .map((turn) => turn.identity)
+        .toSet();
+    if (_selectingMessage || !model.transcriptFollowing) {
+      _expandedTurns.addAll(foldableTurns.difference(_foldableTurns));
+    }
+    _expandedTurns.removeAll(
+      turns
+          .where((turn) => turn.status == 'inProgress')
+          .map((turn) => turn.identity),
     );
+    _foldableTurns = foldableTurns;
+    final hidden = {
+      for (final turn in turns)
+        if (turn.foldable && !_expandedTurns.contains(turn.identity))
+          ...turn.process,
+    };
+    final before = <String, TurnCompletion>{},
+        after = <String, TurnCompletion>{};
+    final turnOutcomes = <String, String>{
+      for (final turn in turns) ?turn.outcomeAnchor: ?turn.outcome,
+    };
+    for (final turn in turns) {
+      final anchor = messages
+          .where((message) {
+            if (turn.insertBefore) return turn.process.contains(message.id);
+            return message.id == turn.anchor;
+          })
+          .where(
+            (message) =>
+                appearance.visible(message.role, jsonObject(message.metadata)),
+          )
+          .firstOrNull;
+      final key = anchor?.id ?? turn.answer;
+      if (key != null) (turn.insertBefore ? before : after)[key] = turn;
+    }
+    final messageRows = groupTranscriptRows(
+      messages,
+      appearance,
+      groupActivities: false,
+    );
+    final transcript =
+        <
+          ({
+            TranscriptRow? message,
+            TurnCompletion? turn,
+            String? outcome,
+            Key key,
+          })
+        >[
+          for (final row in messageRows) ...[
+            for (final message in row.messages)
+              if (before[message.id] case final turn?)
+                (
+                  message: null,
+                  turn: turn,
+                  outcome: null,
+                  key: ValueKey(('turn', turn.id)),
+                ),
+            if (!hidden.contains(row.messages.first.id))
+              (
+                message: row,
+                turn: null,
+                outcome: null,
+                key: ValueKey(row.messages.first.id),
+              ),
+            for (final message in row.messages)
+              if (after[message.id] case final turn?)
+                (
+                  message: null,
+                  turn: turn,
+                  outcome: null,
+                  key: ValueKey(('turn', turn.id)),
+                ),
+            for (final message in row.messages)
+              if (turnOutcomes[message.id] case final text?)
+                (
+                  message: null,
+                  turn: null,
+                  outcome: text,
+                  key: ValueKey(('turn-outcome', message.id)),
+                ),
+          ],
+        ];
     final running =
         model.foreground &&
         model.authenticated &&
@@ -218,20 +454,23 @@ class ChatPageState extends State<ChatPage> {
         current?.connected == true &&
         current?.running == true &&
         current!.approvals.isEmpty;
-    final activeRow =
+    final approvals = preview == null && current?.session == session
+        ? current?.approvals ?? const <ApprovalRequest>[]
+        : const <ApprovalRequest>[];
+    final latest = messageRows.lastOrNull;
+    final activeRetry =
         running &&
-        transcript.isNotEmpty &&
-        (transcript.last.activity || transcript.last.reconnect != null) &&
-        transcript.last.belongsToRunningTurn(current);
-    final rowKeys = [
-      for (final row in transcript)
-        if (row.reconnect != null)
-          ValueKey(('reconnect', row.messages.first.id))
-        else if (row.activity)
-          ValueKey(('activity', row.messages.first.id))
-        else
-          ValueKey(row.messages.single.id),
-    ];
+        latest?.reconnect != null &&
+        latest!.belongsToRunningTurn(current);
+    final nativeRunning = turns.any((turn) => turn.status == 'inProgress');
+    final rawState = jsonObject(current?.metadata);
+    final chatState = rawState['session'] is Map
+        ? jsonObject(rawState['session'])
+        : rawState;
+    final activeTurn = textValue(
+      chatState['activeTurnId'] ?? chatState['turnId'],
+    );
+    final rowKeys = transcript.map((row) => row.key).toList();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) model.acknowledgeVisibleActivity();
     });
@@ -270,112 +509,245 @@ class ChatPageState extends State<ChatPage> {
         ),
       );
     }
-    final header = BridgeGlass(
-      style: BridgeGlassStyle.regular,
-      radius: 0,
+    final compactHead = constraints.maxWidth <= 720;
+    final menuGutter = compactHead ? 52.0 : 64.0;
+    final connected = model.fresh && current?.connected == true;
+    final statusText = !model.fresh && !syncing && !model.connectingSession
+        ? words(context, '离线', 'Offline')
+        : !connected
+        ? syncing
+              ? words(context, '读取历史中', 'Loading history')
+              : model.connectingSession
+              ? words(context, '正在恢复会话…', 'Resuming conversation…')
+              : words(context, '历史记录', 'Saved history')
+        : current!.approvals.isNotEmpty ||
+              jsonRows(chatState['requests']).isNotEmpty
+        ? words(context, '等待回应', 'Waiting for your reply')
+        : current.running
+        ? words(context, '运行中', 'Running')
+        : words(context, '已连接', 'Connected');
+    final header = ColoredBox(
+      color: Theme.of(context).scaffoldBackgroundColor,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-            child: Row(
-              children: [
-                if (widget.showBack)
-                  IconButton(
-                    onPressed: model.busy
-                        ? null
-                        : chatVisible
-                        ? model.backToSessions
-                        : () => _selectTool(null),
-                    tooltip: chatVisible
-                        ? s.t('Back to conversations')
-                        : words(context, '返回聊天', 'Back to chat'),
-                    icon: const Icon(CupertinoIcons.chevron_back),
-                  ),
-                Image.asset(
-                  'assets/client-icons/${session.provider.name}.png',
-                  width: 22,
-                  height: 22,
+          Stack(
+            key: const Key('chat-header'),
+            children: [
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  compactHead ? 8 : 4,
+                  4,
+                  menuGutter,
+                  4,
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    current?.title ??
-                        preview?.title ??
-                        model.sessions
-                            .where((row) => row.session == session)
-                            .firstOrNull
-                            ?.title ??
-                        s.t('Reading history…'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                ),
-                if (preview != null ||
-                    model.presentation['showActivity'] != false &&
-                        constraints.maxWidth > 350 &&
-                        viewport.textScaler.scale(14) < 21)
-                  Container(
-                    constraints: const BoxConstraints(maxWidth: 116),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 9,
-                      vertical: 5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: colors.primaryContainer,
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    child: Text(
-                      s.t(
-                        model.connectingSession
-                            ? 'Connecting…'
-                            : syncing
-                            ? 'Syncing…'
-                            : !model.fresh
-                            ? 'Offline'
-                            : current?.connected != true
-                            ? 'History only'
-                            : current!.running
-                            ? 'Running'
-                            : 'Live',
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 48),
+                  child: Row(
+                    spacing: 6,
+                    children: [
+                      if (widget.showBack)
+                        IconButton(
+                          key: const Key('chat-back'),
+                          onPressed: model.busy
+                              ? null
+                              : () {
+                                  if (!backFromWorkspace()) {
+                                    model.backToSessions();
+                                  }
+                                },
+                          tooltip: chatVisible
+                              ? s.t('Back to conversations')
+                              : words(context, '返回聊天', 'Back to chat'),
+                          style: IconButton.styleFrom(
+                            fixedSize: Size(
+                              compactHead ? 40 : 36,
+                              compactHead ? 48 : 40,
+                            ),
+                            minimumSize: Size.zero,
+                            padding: EdgeInsets.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            foregroundColor: colors.onSurfaceVariant,
+                          ),
+                          icon: const Icon(
+                            CupertinoIcons.chevron_back,
+                            size: 20,
+                          ),
+                        ),
+                      Image.asset(
+                        'assets/client-icons/${session.provider.name}.png',
+                        key: const Key('chat-client-icon'),
+                        width: compactHead ? 20 : 23,
+                        height: compactHead ? 20 : 23,
+                        errorBuilder: (_, _, _) =>
+                            Icon(Icons.apps, size: compactHead ? 20 : 23),
                       ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 10, color: colors.primary),
-                    ),
+                      Expanded(
+                        child: Builder(
+                          builder: (anchorContext) => InkWell(
+                            key: const Key('chat-session-menu'),
+                            onTap: current == null || model.busy
+                                ? null
+                                : () => sessionActions(
+                                    context,
+                                    model,
+                                    session,
+                                    anchorContext: anchorContext,
+                                  ),
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(minHeight: 48),
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: Text(
+                                  current?.title ??
+                                      preview?.title ??
+                                      model.sessions
+                                          .where(
+                                            (row) => row.session == session,
+                                          )
+                                          .firstOrNull
+                                          ?.title ??
+                                      s.t('Reading history…'),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 15,
+                                    height: 1.6,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      Semantics(
+                        liveRegion: true,
+                        child: Container(
+                          key: const Key('chat-connection-status'),
+                          constraints: const BoxConstraints(
+                            minHeight: 24,
+                            maxWidth: 92,
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color:
+                                connected ||
+                                    offline ||
+                                    syncing ||
+                                    model.connectingSession
+                                ? colors.primaryContainer
+                                : colors.surfaceContainerHigh,
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          child: Text(
+                            statusText,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 10,
+                              height: 1.4,
+                              color:
+                                  connected ||
+                                      offline ||
+                                      syncing ||
+                                      model.connectingSession
+                                  ? colors.primary
+                                  : colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                IconButton(
-                  tooltip: words(context, '聊天工具', 'Chat tools'),
-                  icon: const Icon(Icons.more_horiz),
-                  onPressed: current == null || model.busy
-                      ? null
-                      : () => sessionActions(context, model, session),
                 ),
-              ],
-            ),
+              ),
+              if (chatVisible)
+                Positioned(
+                  right: menuGutter - 44,
+                  top: 4,
+                  bottom: 4,
+                  width: 44,
+                  child:
+                      widget.menu ??
+                      IconButton(
+                        tooltip: words(context, '聊天工具', 'Chat tools'),
+                        icon: const Icon(Icons.more_horiz),
+                        onPressed: current == null || model.busy
+                            ? null
+                            : () => sessionActions(context, model, session),
+                      ),
+                ),
+              const Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: Divider(height: 1),
+              ),
+            ],
           ),
-          const Divider(height: 1),
           SizedBox(
-            height: 48,
+            height: MediaQuery.sizeOf(context).width <= 720 ? 50 : 52,
             child: Row(
               children: [
-                const SizedBox(width: 10),
-                _chatTab(
-                  words(context, '聊天', 'Chat'),
-                  chatVisible,
-                  () => _selectTool(null),
+                SizedBox(
+                  width: MediaQuery.sizeOf(context).width <= 720 ? 10 : 16,
                 ),
                 Expanded(
                   child: SingleChildScrollView(
+                    controller: _workspaceScroll,
                     scrollDirection: Axis.horizontal,
                     padding: const EdgeInsets.symmetric(horizontal: 4),
                     child: Row(
                       spacing: 4,
                       children: [
+                        _chatTab(
+                          words(context, '聊天', 'Chats'),
+                          chatVisible && !(_sideTabs.containsKey(session)),
+                          _selectParent,
+                        ),
                         if (scope != null)
                           for (final tool in tools)
                             _workspaceTab(context, scope, tool),
+                        for (final entry in _sideTabs.entries)
+                          _extraTab(
+                            context,
+                            title: entry.value,
+                            selected: chatVisible && session == entry.key,
+                            open: () {
+                              if (scope != null) {
+                                _openSide(scope, entry.key, entry.value);
+                              }
+                            },
+                            close: () async {
+                              if (model.selected == entry.key) {
+                                await _selectParent();
+                              }
+                              if (mounted && model.selected != entry.key) {
+                                setState(() => _sideTabs.remove(entry.key));
+                              }
+                            },
+                          ),
+                        for (final entry in _fileTabs.entries)
+                          _extraTab(
+                            context,
+                            title: entry.value.$1,
+                            selected: _activeFile == entry.key,
+                            open: () => setState(() {
+                              _activeTool = null;
+                              _activeFile = entry.key;
+                            }),
+                            close: () => setState(() {
+                              _fileTabs.remove(entry.key);
+                              if (_activeFile == entry.key) {
+                                _activeFile = null;
+                                _activeTool = WorkspaceTool.files;
+                              }
+                            }),
+                          ),
                       ],
                     ),
                   ),
@@ -385,6 +757,24 @@ class ChatPageState extends State<ChatPage> {
                   onPressed: scope == null ? null : () => _chooseTool(scope),
                   icon: const Icon(Icons.add),
                 ),
+                if (splitEligible)
+                  IconButton(
+                    tooltip: split
+                        ? words(context, '退出分屏', 'Exit split view')
+                        : words(context, '在右侧分屏', 'Open in split view'),
+                    onPressed: scope == null
+                        ? null
+                        : () {
+                            setState(() => _preferSplit = !_preferSplit);
+                            if (_preferSplit &&
+                                _activeTool == null &&
+                                _activeFile == null &&
+                                _workspaceTabs.isNotEmpty) {
+                              _selectTool(_workspaceTabs.last);
+                            }
+                          },
+                    icon: const Icon(Icons.vertical_split_outlined, size: 19),
+                  ),
                 const SizedBox(width: 10),
               ],
             ),
@@ -394,7 +784,13 @@ class ChatPageState extends State<ChatPage> {
       ),
     );
     final headerHeight =
-        106.0 + (viewport.textScaler.scale(17) - 17).clamp(0, 24);
+        (viewport.size.width <= 720 ? 107.0 : 109.0) +
+        (viewport.textScaler.scale(17) - 17).clamp(0, 24);
+    final composerInset = split
+        ? 16.0
+        : constraints.maxWidth <= 720
+        ? 14.0
+        : ((constraints.maxWidth - 760) / 2).clamp(24.0, double.infinity);
     final chat = Scaffold(
       primary: false,
       resizeToAvoidBottomInset: true,
@@ -403,450 +799,622 @@ class ChatPageState extends State<ChatPage> {
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       bottomNavigationBar: !chatVisible
           ? null
-          : BridgeGlass(
-              style: BridgeGlassStyle.regular,
-              framed: false,
-              padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
-              child: LayoutBuilder(
-                builder: (context, composerBounds) => Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Flexible(
-                      child: SingleChildScrollView(
-                        primary: false,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            if (model.connectingSession)
-                              Padding(
-                                padding: const EdgeInsets.all(8),
-                                child: Row(
-                                  key: const Key('session-connecting'),
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    const SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Flexible(
-                                      child: Text(
-                                        s.t('Connecting to session…'),
-                                        textAlign: TextAlign.center,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              )
-                            else if (current?.connected == false &&
-                                current?.capabilities.resume == true &&
-                                !model.hasPendingSessionConnection)
-                              Padding(
-                                padding: const EdgeInsets.all(8),
-                                child: OutlinedButton.icon(
-                                  key: const Key('retry-session-connection'),
-                                  onPressed: model.canConnectSession
-                                      ? model.connectSession
-                                      : null,
-                                  icon: const Icon(Icons.refresh),
-                                  label: Text(s.t('Retry connection')),
-                                ),
-                              ),
-                            if (model.notice != null)
-                              Padding(
-                                padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
-                                child: Text(
-                                  s.notice(model.notice!),
-                                  maxLines: 3,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.bodySmall,
-                                ),
-                              ),
-                            if (model.fresh &&
-                                current != null &&
-                                current.approvals.isNotEmpty)
-                              ConstrainedBox(
-                                constraints: BoxConstraints(
-                                  maxHeight: constraints.maxHeight * .27,
-                                ),
-                                child: ListView(
-                                  shrinkWrap: true,
-                                  children: [
-                                    for (final request in current.approvals)
-                                      Card(
-                                        child: ListTile(
-                                          title: Text(request.title),
-                                          subtitle: Text(
-                                            request.detail,
-                                            maxLines: 2,
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                          trailing: const Icon(
-                                            Icons.chevron_right,
-                                          ),
-                                          onTap: model.busy
-                                              ? null
-                                              : () => reviewApproval(
-                                                  context,
-                                                  model,
-                                                  current,
-                                                  request,
-                                                ),
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                              ),
-                            if (model.pending.isNotEmpty)
-                              Container(
-                                color: colors.secondaryContainer,
-                                padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
-                                child: Row(
-                                  children: [
-                                    const Icon(Icons.help_outline, size: 18),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: Text(
-                                        s.t('Pending verification'),
-                                        style: const TextStyle(
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                      ),
-                                    ),
-                                    TextButton(
-                                      onPressed: () => _pending(context),
-                                      child: Text(s.t('Check on the computer')),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            const Divider(height: 1),
-                            const SizedBox(height: 10),
-                            _composerToolbar(context, current),
-                            const SizedBox(height: 8),
-                            if (!_composerCollapsed)
-                              ConstrainedBox(
-                                constraints: BoxConstraints(
-                                  maxHeight: constraints.maxHeight * .23,
-                                ),
-                                child: SingleChildScrollView(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      _attachmentStrip(),
-                                      if (model.quotes.isNotEmpty)
-                                        ConstrainedBox(
-                                          constraints: BoxConstraints(
-                                            maxHeight:
-                                                constraints.maxHeight * .2,
-                                          ),
-                                          child: ListView(
-                                            shrinkWrap: true,
-                                            children: [
-                                              for (
-                                                var index = 0;
-                                                index < model.quotes.length;
-                                                index++
-                                              )
-                                                ExpansionTile(
-                                                  title: Text(
-                                                    textValue(
-                                                      model
-                                                          .quotes[index]['text'],
-                                                    ),
-                                                    maxLines: 2,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                  ),
-                                                  subtitle: Text(
-                                                    textValue(
-                                                      model
-                                                          .quotes[index]['source'],
-                                                    ),
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                  ),
-                                                  trailing: IconButton(
-                                                    onPressed: model.busy
-                                                        ? null
-                                                        : () {
-                                                            final values =
-                                                                model.quotes
-                                                                  ..removeAt(
-                                                                    index,
-                                                                  );
-                                                            model
-                                                                .setDraftOption(
-                                                                  'quotes',
-                                                                  values,
-                                                                );
-                                                          },
-                                                    icon: const Icon(
-                                                      Icons.close,
-                                                    ),
-                                                    tooltip: words(
-                                                      context,
-                                                      '移除引用',
-                                                      'Remove quote',
-                                                    ),
-                                                  ),
-                                                  children: [
-                                                    SelectableText(
-                                                      textValue(
-                                                        model
-                                                            .quotes[index]['text'],
-                                                      ),
-                                                    ),
-                                                  ],
-                                                ),
-                                            ],
-                                          ),
-                                        ),
-                                      if (model.fileReferences.isNotEmpty)
-                                        ConstrainedBox(
-                                          constraints: BoxConstraints(
-                                            maxHeight:
-                                                MediaQuery.viewInsetsOf(context)
-                                                        .bottom >
-                                                    0
-                                                ? 44
-                                                : 76,
-                                          ),
-                                          child: SingleChildScrollView(
-                                            scrollDirection: Axis.horizontal,
-                                            child: Row(
-                                              children: [
-                                                for (final ref
-                                                    in model.fileReferences)
-                                                  Padding(
-                                                    padding:
-                                                        const EdgeInsets.only(
-                                                          right: 6,
-                                                        ),
-                                                    child: InputChip(
-                                                      label: Text(
-                                                        textValue(ref['path']),
-                                                      ),
-                                                      onDeleted: () =>
-                                                          model.setDraftOption(
-                                                            'references',
-                                                            model.fileReferences
-                                                                .where(
-                                                                  (r) =>
-                                                                      r['path'] !=
-                                                                      ref['path'],
-                                                                )
-                                                                .toList(),
-                                                          ),
-                                                    ),
-                                                  ),
-                                              ],
+          : ViewportPanelAnchor(
+              kind: ViewportPanelObstacle.composer,
+              child: SafeArea(
+                top: false,
+                minimum: EdgeInsets.fromLTRB(
+                  composerInset,
+                  8,
+                  composerInset,
+                  8,
+                ),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).scaffoldBackgroundColor,
+                    borderRadius: BorderRadius.circular(21),
+                    border: Border.all(color: colors.outlineVariant),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(7),
+                    child: LayoutBuilder(
+                      builder: (context, composerBounds) => Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Flexible(
+                            child: SingleChildScrollView(
+                              primary: false,
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  if (model.connectingSession)
+                                    Padding(
+                                      padding: const EdgeInsets.all(8),
+                                      child: Row(
+                                        key: const Key('session-connecting'),
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        children: [
+                                          const SizedBox(
+                                            width: 16,
+                                            height: 16,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
                                             ),
                                           ),
+                                          const SizedBox(width: 8),
+                                          Flexible(
+                                            child: Text(
+                                              s.t('Connecting to session…'),
+                                              textAlign: TextAlign.center,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    )
+                                  else if (current?.connected == false &&
+                                      current?.capabilities.resume == true &&
+                                      !model.hasPendingSessionConnection)
+                                    Padding(
+                                      padding: const EdgeInsets.all(8),
+                                      child: OutlinedButton.icon(
+                                        key: const Key(
+                                          'retry-session-connection',
                                         ),
-                                    ],
+                                        onPressed: model.canConnectSession
+                                            ? model.connectSession
+                                            : null,
+                                        icon: const Icon(Icons.refresh),
+                                        label: Text(s.t('Retry connection')),
+                                      ),
+                                    ),
+                                  if (model.pending.isNotEmpty)
+                                    Container(
+                                      color: colors.secondaryContainer,
+                                      padding: const EdgeInsets.fromLTRB(
+                                        16,
+                                        8,
+                                        8,
+                                        8,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          const Icon(
+                                            Icons.help_outline,
+                                            size: 18,
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: Text(
+                                              s.t('Pending verification'),
+                                              style: const TextStyle(
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
+                                          TextButton(
+                                            onPressed:
+                                                model.pending.any(
+                                                  (operation) =>
+                                                      operation.action !=
+                                                      'send',
+                                                )
+                                                ? () => _pending(context)
+                                                : () => _withScope(
+                                                    (scope) =>
+                                                        openMessageManagement(
+                                                          context,
+                                                          scope,
+                                                        ),
+                                                  ),
+                                            child: Text(
+                                              model.pending.any(
+                                                    (operation) =>
+                                                        operation.action !=
+                                                        'send',
+                                                  )
+                                                  ? s.t('Check on the computer')
+                                                  : words(
+                                                      context,
+                                                      '消息管理',
+                                                      'Message management',
+                                                    ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  if (current != null &&
+                                      model.offlineMessages.isNotEmpty)
+                                    OfflineOutbox(
+                                      model: model,
+                                      snapshot: current,
+                                    ),
+                                  ComposerToolbar(
+                                    preferences: preferences,
+                                    controls: controls,
+                                    collapsed: _composerCollapsed,
                                   ),
+                                  if (!_composerCollapsed)
+                                    ConstrainedBox(
+                                      constraints: BoxConstraints(
+                                        maxHeight: constraints.maxHeight * .23,
+                                      ),
+                                      child: SingleChildScrollView(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.stretch,
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            _attachmentStrip(),
+                                            if (model.quotes.isNotEmpty)
+                                              ConstrainedBox(
+                                                constraints:
+                                                    const BoxConstraints(
+                                                      maxHeight: 160,
+                                                    ),
+                                                child: SingleChildScrollView(
+                                                  child: Padding(
+                                                    padding:
+                                                        const EdgeInsets.symmetric(
+                                                          vertical: 6,
+                                                        ),
+                                                    child: Wrap(
+                                                      spacing: 6,
+                                                      runSpacing: 6,
+                                                      children: [
+                                                        for (final (
+                                                              index,
+                                                              quote,
+                                                            )
+                                                            in model
+                                                                .quotes
+                                                                .indexed)
+                                                          ComposerQuote(
+                                                            key: ValueKey((
+                                                              index,
+                                                              jsonEncode(quote),
+                                                            )),
+                                                            quote: quote,
+                                                            remove:
+                                                                model.busy ||
+                                                                    !model
+                                                                        .draftEditable
+                                                                ? null
+                                                                : () {
+                                                                    final values =
+                                                                        model
+                                                                            .quotes;
+                                                                    if (index >=
+                                                                            values.length ||
+                                                                        jsonEncode(
+                                                                              values[index],
+                                                                            ) !=
+                                                                            jsonEncode(
+                                                                              quote,
+                                                                            )) {
+                                                                      return;
+                                                                    }
+                                                                    values
+                                                                        .removeAt(
+                                                                          index,
+                                                                        );
+                                                                    model.setDraftOption(
+                                                                      'quotes',
+                                                                      values,
+                                                                    );
+                                                                  },
+                                                          ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            if (model.fileReferences.isNotEmpty)
+                                              ConstrainedBox(
+                                                constraints: BoxConstraints(
+                                                  maxHeight:
+                                                      MediaQuery.viewInsetsOf(
+                                                            context,
+                                                          ).bottom >
+                                                          0
+                                                      ? 44
+                                                      : 76,
+                                                ),
+                                                child: SingleChildScrollView(
+                                                  scrollDirection:
+                                                      Axis.horizontal,
+                                                  child: Row(
+                                                    children: [
+                                                      for (final ref
+                                                          in model
+                                                              .fileReferences)
+                                                        Padding(
+                                                          padding:
+                                                              const EdgeInsets.only(
+                                                                right: 6,
+                                                              ),
+                                                          child: InputChip(
+                                                            label: Text(
+                                                              textValue(
+                                                                ref['path'],
+                                                              ),
+                                                            ),
+                                                            onDeleted: () => model
+                                                                .setDraftOption(
+                                                                  'references',
+                                                                  model
+                                                                      .fileReferences
+                                                                      .where(
+                                                                        (r) =>
+                                                                            r['path'] !=
+                                                                            ref['path'],
+                                                                      )
+                                                                      .toList(),
+                                                                ),
+                                                          ),
+                                                        ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          if (!_composerCollapsed)
+                            ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxHeight: composerBounds.maxHeight,
+                              ),
+                              child: SingleChildScrollView(
+                                primary: false,
+                                reverse: true,
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    TextField(
+                                      key: const Key('composer'),
+                                      controller: _input,
+                                      focusNode: _inputFocus,
+                                      minLines: 1,
+                                      maxLines: compactInput
+                                          ? (viewport.textScaler.scale(16) > 24
+                                                ? 1
+                                                : 2)
+                                          : 5,
+                                      maxLength: 100000,
+                                      enabled: model.draftEditable,
+                                      readOnly: model.storingOfflineMessage,
+                                      onChanged: model.editDraft,
+                                      style: const TextStyle(
+                                        fontSize: 16,
+                                        height: 1.6,
+                                      ),
+                                      decoration: InputDecoration(
+                                        hintText: composerPlaceholder,
+                                        hintStyle: const TextStyle(
+                                          color: Color(0xffa9a9a9),
+                                          fontSize: 16,
+                                          height: 1.6,
+                                          fontWeight: FontWeight.w400,
+                                        ),
+                                        counterText: '',
+                                        isDense: true,
+                                        constraints: const BoxConstraints(
+                                          minHeight: 60,
+                                        ),
+                                        filled: false,
+                                        contentPadding:
+                                            const EdgeInsets.symmetric(
+                                              horizontal: 10,
+                                              vertical: 16,
+                                            ),
+                                        border: InputBorder.none,
+                                        enabledBorder: InputBorder.none,
+                                        focusedBorder: InputBorder.none,
+                                      ),
+                                    ),
+                                    ComposerToolbar(
+                                      bottom: true,
+                                      preferences: preferences,
+                                      controls: controls,
+                                      submit: _submitComposer(context, current),
+                                    ),
+                                  ],
                                 ),
                               ),
-                          ],
-                        ),
+                            ),
+                        ],
                       ),
                     ),
-                    if (!_composerCollapsed)
-                      ConstrainedBox(
-                        constraints: BoxConstraints(
-                          maxHeight: composerBounds.maxHeight,
-                        ),
-                        child: SingleChildScrollView(
-                          primary: false,
-                          reverse: true,
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              TextField(
-                                key: const Key('composer'),
-                                controller: _input,
-                                minLines: 1,
-                                maxLines: compactInput
-                                    ? (viewport.textScaler.scale(16) > 24
-                                          ? 1
-                                          : 2)
-                                    : 5,
-                                maxLength: 100000,
-                                enabled: model.draftEditable,
-                                onChanged: model.editDraft,
-                                style: const TextStyle(
-                                  fontSize: 16,
-                                  height: 1.4,
-                                ),
-                                decoration: InputDecoration(
-                                  hintText: s.t('Write a message…'),
-                                  counterText: '',
-                                  isDense: true,
-                                  constraints: const BoxConstraints(
-                                    minHeight: 44,
-                                  ),
-                                  filled: true,
-                                  fillColor: colors.surfaceContainerLow,
-                                  contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 10,
-                                  ),
-                                  border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(16),
-                                    borderSide: BorderSide(
-                                      color: colors.outlineVariant,
-                                    ),
-                                  ),
-                                  enabledBorder: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(16),
-                                    borderSide: BorderSide(
-                                      color: colors.outlineVariant,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                              _sendActions(context, current),
-                            ],
-                          ),
-                        ),
-                      ),
-                  ],
+                  ),
                 ),
               ),
             ),
-      body: current == null && !syncing
-          ? Center(
-              child: OutlinedButton.icon(
-                onPressed: model.authenticated && !model.busy
-                    ? () => model.openSession(session)
-                    : null,
-                icon: const Icon(Icons.refresh),
-                label: Text(s.t('Retry')),
-              ),
-            )
-          : ChatTranscript(
-              key: ValueKey(transcriptScope),
-              rowKeys: rowKeys,
-              onOlderEdge: model.canLoadOlder
-                  ? () {
-                      if (model.selectionGeneration == transcriptScope.$1 &&
-                          _chatVisible) {
-                        model.loadOlder();
-                      }
-                    }
-                  : null,
-              oldest: Column(
-                children: [
-                  if (!model.fresh && !model.loadingHistory)
-                    Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: Text(
-                        s.t(
-                          'History is not live control state. Refresh before taking action.',
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          Column(
+            children: [
+              if (offline)
+                OfflineStatusNotice(
+                  key: const Key('chat-offline-status'),
+                  editable: model.draftEditable,
+                  syncedAt: model.archivedHistoryTime,
+                  reconnect: model.refreshingSessionHistory || model.busy
+                      ? null
+                      : model.refreshSessionHistory,
+                )
+              else if (notice != null && _dismissedNotice == null)
+                ColoredBox(
+                  key: const Key('chat-status-notice'),
+                  color: colors.surfaceContainerLow,
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 14, right: 6),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            s.notice(notice),
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
                         ),
-                        style: TextStyle(color: colors.secondary, fontSize: 12),
-                      ),
+                        IconButton(
+                          tooltip: words(context, '关闭提示', 'Dismiss notice'),
+                          onPressed: () =>
+                              setState(() => _dismissedNotice = notice),
+                          icon: const Icon(Icons.close, size: 16),
+                        ),
+                      ],
                     ),
-                  if ((model.hasMoreHistory || model.loadingHistory) &&
-                      preview == null)
-                    SizedBox(
-                      height: 28,
-                      child: model.loadingHistory
-                          ? Center(
-                              child: SizedBox.square(
-                                dimension: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  semanticsLabel: s.t('Reading history…'),
+                  ),
+                ),
+              Expanded(
+                child: current == null && !syncing
+                    ? Center(
+                        child: OutlinedButton.icon(
+                          onPressed: model.authenticated && !model.busy
+                              ? () => model.openSession(session)
+                              : null,
+                          icon: const Icon(Icons.refresh),
+                          label: Text(s.t('Retry')),
+                        ),
+                      )
+                    : ChatTranscript(
+                        split: split,
+                        key: ValueKey(transcriptScope),
+                        onFollowingChanged: model.setTranscriptFollowing,
+                        following: model.transcriptFollowing,
+                        readingAnchor: _processReadingAnchor,
+                        rowKeys: [
+                          ...rowKeys,
+                          for (final request in approvals)
+                            ValueKey(('approval', request.wireId)),
+                        ],
+                        onSelectionChanged: (selected) => _selectingMessage =
+                            selected?.plainText.isNotEmpty == true,
+                        onOlderEdge: model.canLoadOlder
+                            ? () {
+                                if (model.selectionGeneration ==
+                                        transcriptScope.$1 &&
+                                    _chatVisible) {
+                                  model.loadOlder();
+                                }
+                              }
+                            : null,
+                        oldest: Column(
+                          children: [
+                            if (!model.fresh &&
+                                !model.loadingHistory &&
+                                !offline)
+                              Padding(
+                                padding: const EdgeInsets.all(12),
+                                child: Text(
+                                  s.t(
+                                    'History is not live control state. Refresh before taking action.',
+                                  ),
+                                  style: TextStyle(
+                                    color: colors.secondary,
+                                    fontSize: 12,
+                                  ),
                                 ),
                               ),
-                            )
-                          : null,
-                    )
-                  else
-                    const SizedBox(height: 8),
-                ],
-              ),
-              newest: running && !activeRow
-                  ? Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 18),
-                      child: WorkActivityLabel(
-                        running: true,
-                        label: words(
-                          context,
-                          '${providerName(session.provider)} 正在思考…',
-                          '${providerName(session.provider)} is thinking…',
+                            if ((model.visibleHasMoreHistory ||
+                                    model.loadingHistory) &&
+                                preview == null)
+                              SizedBox(
+                                height: 28,
+                                child: model.loadingHistory
+                                    ? Center(
+                                        child: SizedBox.square(
+                                          dimension: 18,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            semanticsLabel: s.t(
+                                              'Reading history…',
+                                            ),
+                                          ),
+                                        ),
+                                      )
+                                    : null,
+                              )
+                            else
+                              const SizedBox(height: 8),
+                          ],
                         ),
-                      ),
-                    )
-                  : null,
-              rowBuilder: (context, index) {
-                final row = transcript[index], rowKey = rowKeys[index];
-                final rowRunning = activeRow && index == transcript.length - 1;
-                if (row.reconnect != null) {
-                  return ReconnectStatusRow(
-                    key: rowKey,
-                    status: row.reconnect!,
-                    running: rowRunning,
-                  );
-                }
-                if (row.activity) {
-                  final expanded = row.messages.any(
-                    (message) => _expandedActivities.contains(message.id),
-                  );
-                  return ActivitySummary(
-                    key: rowKey,
-                    messages: row.messages,
-                    running: rowRunning,
-                    expanded: expanded,
-                    onToggle: () => setState(() {
-                      if (expanded) {
-                        _expandedActivities.removeAll(
-                          row.messages.map((message) => message.id),
-                        );
-                      } else {
-                        _expandedActivities.add(row.messages.first.id);
-                      }
-                    }),
-                    detailsBuilder: (_) => Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        for (final message in row.messages)
-                          MessageCard(
-                            key: ValueKey(message.id),
+                        newest: model.fresh && approvals.isNotEmpty
+                            ? Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 16,
+                                ),
+                                child: Semantics(
+                                  liveRegion: true,
+                                  child: Text(
+                                    words(
+                                      context,
+                                      '${providerName(session.provider)} 等待你的确认',
+                                      '${providerName(session.provider)} Waiting for your confirmation',
+                                    ),
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      height: 14 / 12,
+                                      color: colors.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                              )
+                            : running && !activeRetry
+                            ? Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 16,
+                                ),
+                                child: WorkActivityLabel(
+                                  running: !nativeRunning,
+                                  dot: true,
+                                  label: words(
+                                    context,
+                                    '${providerName(session.provider)} 正在工作…',
+                                    '${providerName(session.provider)} Working…',
+                                  ),
+                                ),
+                              )
+                            : null,
+                        rowBuilder: (context, index) {
+                          if (index >= transcript.length) {
+                            final request =
+                                approvals[index - transcript.length];
+                            return ApprovalPage(
+                              key: ValueKey(('approval', request.wireId)),
+                              model: model,
+                              snapshot: current!,
+                              request: request,
+                              inline: true,
+                              followsContent: index > 0,
+                            );
+                          }
+                          final entry = transcript[index],
+                              rowKey = rowKeys[index];
+                          if (entry.outcome case final outcome?) {
+                            return Padding(
+                              key: rowKey,
+                              padding: const EdgeInsets.only(
+                                top: 4,
+                                bottom: 18,
+                              ),
+                              child: Text(
+                                outcome,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  height: 1.6,
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              ),
+                            );
+                          }
+                          if (entry.turn case final turn?) {
+                            return TurnCompletionRow(
+                              key: rowKey,
+                              turn: turn,
+                              live:
+                                  preview == null &&
+                                  chatVisible &&
+                                  running &&
+                                  turn.id == activeTurn,
+                              expanded: _expandedTurns.contains(turn.identity),
+                              toggle: () {
+                                model.setTranscriptFollowing(false);
+                                setState(() {
+                                  _processReadingAnchor = rowKey;
+                                  if (!_expandedTurns.remove(turn.identity)) {
+                                    _expandedTurns.add(turn.identity);
+                                  }
+                                });
+                                model.setProcessTurnExpanded(
+                                  turn.id,
+                                  _expandedTurns.contains(turn.identity),
+                                );
+                              },
+                            );
+                          }
+                          final row = entry.message!;
+                          if (row.reconnect != null) {
+                            return ReconnectStatusRow(
+                              key: rowKey,
+                              status: row.reconnect!,
+                              running: activeRetry && identical(row, latest),
+                            );
+                          }
+                          final message = row.messages.single;
+                          final archived = archiveKeys.contains(message.id);
+                          final access = archived
+                              ? model.chatArchiveReadAccess
+                              : null;
+                          final target = model.computer,
+                              archive = model.archiveRepository;
+                          return MessageCard(
+                            key: rowKey,
                             message: message,
-                            compactActivity: true,
                             session: session,
                             repository: model.repository,
                             strings: s,
-                            model: preview == null ? model : null,
-                          ),
-                      ],
-                    ),
-                  );
-                }
-                return MessageCard(
-                  key: rowKey,
-                  message: row.messages.single,
-                  session: session,
-                  repository: model.repository,
-                  strings: s,
-                  model: preview == null ? model : null,
-                );
-              },
-            ),
+                            compactActivity: true,
+                            model: preview == null && !archived ? model : null,
+                            onCompose:
+                                !archived && preview == null && current != null
+                                ? (prompt) => _composePrompt(current, prompt)
+                                : null,
+                            archivedAttachment:
+                                access == null ||
+                                    target == null ||
+                                    archive == null
+                                ? null
+                                : (file) => ArchivedAttachmentTile(
+                                    key: ValueKey((
+                                      access,
+                                      message.id,
+                                      file.id,
+                                    )),
+                                    file: file,
+                                    message: message,
+                                    isCurrent: () =>
+                                        identical(
+                                          model.chatArchiveReadAccess,
+                                          access,
+                                        ) &&
+                                        model.archivedHistoryKeys.contains(
+                                          message.id,
+                                        ),
+                                    read: (version, offset) =>
+                                        archive.offlineAttachment(
+                                          target,
+                                          session,
+                                          version,
+                                          offset,
+                                          access: access,
+                                          recordKey: message.id,
+                                        ),
+                                  ),
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
+
     final paneWidth = (constraints.maxWidth - 1) / 2;
     return Scaffold(
       primary: false,
@@ -895,9 +1463,67 @@ class ChatPageState extends State<ChatPage> {
                             color: Theme.of(context).scaffoldBackgroundColor,
                             child: tool.panel(
                               scope,
+                              key: tool == WorkspaceTool.git
+                                  ? _gitPanel
+                                  : tool == WorkspaceTool.subagents
+                                  ? _agentsPanel
+                                  : null,
                               active: tool == activeTool,
+                              onTerminalState: (value) {
+                                if (!mounted ||
+                                    _workspaceScope != scope ||
+                                    value == _terminalState) {
+                                  return;
+                                }
+                                setState(() => _terminalState = value);
+                              },
+                              onPreview: (id, title, preview) {
+                                if (!mounted ||
+                                    _workspaceScope != scope ||
+                                    _activeTool != WorkspaceTool.files) {
+                                  return;
+                                }
+                                if (!_fileTabs.containsKey(id) &&
+                                    _fileTabs.length >= 8) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        words(
+                                          context,
+                                          '最多同时打开 8 个文件，请先关闭一个标签',
+                                          'Up to 8 files can be open. Close a tab first.',
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                  return;
+                                }
+                                setState(() {
+                                  _fileTabs.putIfAbsent(
+                                    id,
+                                    () => (title, preview),
+                                  );
+                                  _activeFile = id;
+                                  _activeTool = null;
+                                });
+                              },
+                              onSideChat: (target, title) =>
+                                  _openSide(scope, target, title),
+                              onReferenceAdded: () => _selectTool(null),
                             ),
                           ),
+                        ),
+                      ),
+                    ),
+                  for (final entry in _fileTabs.entries)
+                    Offstage(
+                      key: ValueKey(entry.key),
+                      offstage: _activeFile != entry.key,
+                      child: TickerMode(
+                        enabled: _activeFile == entry.key,
+                        child: ExcludeFocus(
+                          excluding: _activeFile != entry.key,
+                          child: entry.value.$2,
                         ),
                       ),
                     ),
@@ -909,16 +1535,93 @@ class ChatPageState extends State<ChatPage> {
     );
   }
 
+  void _composePrompt(SessionSnapshot target, String prompt) {
+    final model = widget.model;
+    if (!model.foreground ||
+        !model.authenticated ||
+        !model.draftEditable ||
+        model.busy ||
+        model.selected != target.session ||
+        model.snapshot?.accountIdentity != target.accountIdentity) {
+      return;
+    }
+    final draft = model.draftText;
+    final next = '$draft${draft.isEmpty ? '' : '\n\n'}$prompt';
+    if (next.runes.length > 100000) return;
+    setState(() => _composerCollapsed = false);
+    _input.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: next.length),
+    );
+    model.editDraft(next);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          model.selected == target.session &&
+          model.snapshot?.accountIdentity == target.accountIdentity) {
+        _inputFocus.requestFocus();
+      }
+    });
+  }
+
+  Widget _extraTab(
+    BuildContext context, {
+    required String title,
+    required bool selected,
+    required VoidCallback open,
+    required VoidCallback close,
+  }) => _closableTab(
+    context,
+    title: title,
+    selected: selected,
+    open: open,
+    close: close,
+  );
+
   Widget _workspaceTab(
     BuildContext context,
     SessionBusiness scope,
     WorkspaceTool tool,
-  ) {
-    final selected = tool == _activeTool;
+  ) => _closableTab(
+    context,
+    key: _toolKeys[tool],
+    title: tool == WorkspaceTool.terminal && _mountedTools.contains(tool)
+        ? words(
+            context,
+            '终端 · ${switch (_terminalState) {
+              'connected' => '已连接',
+              'exited' => '已退出',
+              'disconnected' => '未连接',
+              _ => '连接中',
+            }}',
+            'Terminal · ${switch (_terminalState) {
+              'connected' => 'Connected',
+              'exited' => 'Exited',
+              'disconnected' => 'Disconnected',
+              _ => 'Connecting',
+            }}',
+          )
+        : tool.label(context),
+    closeLabel: tool.label(context),
+    selected: tool == _activeTool,
+    open: () => _selectTool(tool),
+    close: () => _closeTool(scope, tool),
+  );
+
+  Widget _closableTab(
+    BuildContext context, {
+    Key? key,
+    required String title,
+    String? closeLabel,
+    required bool selected,
+    required VoidCallback open,
+    required VoidCallback close,
+  }) {
     final colors = Theme.of(context).colorScheme;
-    final label = tool.label(context);
-    return DecoratedBox(
-      key: _toolKeys[tool],
+    return Container(
+      key: key,
+      constraints: BoxConstraints(
+        maxWidth: MediaQuery.sizeOf(context).width <= 720 ? 155 : 200,
+      ),
       decoration: BoxDecoration(
         color: selected ? colors.surfaceContainerLow : Colors.transparent,
         borderRadius: BorderRadius.circular(8),
@@ -926,27 +1629,57 @@ class ChatPageState extends State<ChatPage> {
           color: selected ? colors.outlineVariant : Colors.transparent,
         ),
       ),
+      padding: const EdgeInsets.all(1),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Semantics(
-            selected: selected,
-            child: TextButton(
-              onPressed: () => _selectTool(tool),
-              style: TextButton.styleFrom(
-                foregroundColor: selected
-                    ? colors.onSurface
-                    : colors.onSurfaceVariant,
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                minimumSize: const Size(0, 40),
+          Flexible(
+            child: Semantics(
+              selected: selected,
+              child: TextButton(
+                onPressed: open,
+                style: TextButton.styleFrom(
+                  foregroundColor: selected
+                      ? colors.onSurface
+                      : colors.onSurfaceVariant,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  minimumSize: const Size(0, 36),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  textStyle: TextStyle(
+                    fontFamily: Theme.of(context)
+                        .textTheme
+                        .bodyMedium
+                        ?.fontFamily,
+                    fontSize: 13,
+                    height: 16 / 13,
+                    letterSpacing: 0,
+                  ),
+                ),
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
-              child: Text(label, maxLines: 1),
             ),
           ),
           IconButton(
-            tooltip: words(context, '关闭$label标签页', 'Close $label tab'),
-            onPressed: () => _closeTool(scope, tool),
-            icon: const Icon(Icons.close, size: 16),
+            tooltip: words(
+              context,
+              '关闭${closeLabel ?? title}标签页',
+              'Close ${closeLabel ?? title} tab',
+            ),
+            onPressed: close,
+            style: IconButton.styleFrom(
+              minimumSize: const Size(32, 36),
+              maximumSize: const Size(32, 36),
+              padding: EdgeInsets.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              foregroundColor: selected
+                  ? colors.onSurface
+                  : colors.onSurfaceVariant,
+            ),
+            icon: const Icon(Icons.close, size: 12),
           ),
         ],
       ),
@@ -958,6 +1691,15 @@ class ChatPageState extends State<ChatPage> {
     return TextButton(
       onPressed: onTap,
       style: TextButton.styleFrom(
+        minimumSize: const Size(0, 38),
+        padding: const EdgeInsets.symmetric(horizontal: 11),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        textStyle: TextStyle(
+          fontFamily: Theme.of(context).textTheme.bodyMedium?.fontFamily,
+          fontSize: 13,
+          height: 16 / 13,
+          letterSpacing: 0,
+        ),
         foregroundColor: selected ? colors.onSurface : colors.onSurfaceVariant,
         backgroundColor: selected
             ? colors.surfaceContainerLow
@@ -973,139 +1715,168 @@ class ChatPageState extends State<ChatPage> {
     );
   }
 
-  Widget _composerToolbar(BuildContext context, SessionSnapshot? current) {
-    final model = widget.model, s = widget.strings;
-    final colors = Theme.of(context).colorScheme;
-    final metadata = jsonObject(current?.metadata);
-    final state = metadata['session'] is Map
-        ? jsonObject(metadata['session'])
-        : metadata;
-    Widget pill(String title, VoidCallback? onTap, {double maxWidth = 180}) =>
-        ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: maxWidth),
-          child: OutlinedButton(
-            onPressed: onTap,
-            style: OutlinedButton.styleFrom(
-              shape: const StadiumBorder(),
-              minimumSize: const Size(0, 34),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-              textStyle: Theme.of(context).textTheme.labelLarge
-                  ?.copyWith(fontSize: 12),
-            ),
-            child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
-          ),
-        );
-    final ready = model.fresh && !model.busy && current != null;
-    return Row(
-      children: [
-        Expanded(
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                pill(
-                  [
-                    current?.model.isNotEmpty == true
-                        ? current!.model
-                        : s.t('Model'),
-                    if (current?.effort.isNotEmpty == true) current!.effort,
-                  ].join(' · '),
-                  ready && current.capabilities.models
-                      ? () => modelDialog(context, model, s)
-                      : null,
-                  maxWidth: (MediaQuery.sizeOf(context).width - 246).clamp(
-                    90,
-                    180,
-                  ),
-                ),
-                const SizedBox(width: 6),
-                if (current != null) ...[
-                  pill(
-                    'Skill',
-                    ready
-                        ? () => _withScope(
-                            (scope) => skillPickerDialog(context, scope),
-                          )
-                        : null,
-                    maxWidth: 52,
-                  ),
-                  const SizedBox(width: 6),
-                  pill(
-                    sessionPermissionLabel(context, state),
-                    ready
-                        ? () => _withScope(
-                            (scope) => sessionPermissions(context, scope),
-                          )
-                        : null,
-                    maxWidth:
-                        textValue(state['permissionLabel']).isNotEmpty ||
-                            const {
-                              'ask',
-                              'auto-review',
-                              'full-access',
-                            }.contains(state['permissionMode'])
-                        ? 120
-                        : 64,
-                  ),
-                  const SizedBox(width: 6),
-                  IconButton(
-                    tooltip: words(context, '上下文用量', 'Context usage'),
-                    style: IconButton.styleFrom(
-                      minimumSize: const Size(36, 36),
-                      padding: const EdgeInsets.all(6),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      side: BorderSide(color: colors.outlineVariant),
-                    ),
-                    onPressed: () => _withScope(
-                      (scope) => contextUsageDialog(context, scope),
-                    ),
-                    icon: SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                        value: _contextRatio(state),
-                        strokeWidth: 3,
-                        backgroundColor: colors.outlineVariant,
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(width: 6),
-        IconButton(
-          key: const Key('composer-toggle'),
-          style: IconButton.styleFrom(
-            minimumSize: const Size(36, 36),
-            padding: const EdgeInsets.all(6),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          ),
-          tooltip: words(
-            context,
-            _composerCollapsed ? '展开输入区' : '收起输入区',
-            _composerCollapsed ? 'Expand composer' : 'Collapse composer',
-          ),
-          onPressed: () =>
-              setState(() => _composerCollapsed = !_composerCollapsed),
-          icon: Icon(
-            _composerCollapsed
-                ? Icons.keyboard_arrow_up
-                : Icons.keyboard_arrow_down,
-          ),
-        ),
-      ],
-    );
-  }
+  Map<ComposerTool, ComposerControl> _composerControls(
+    BuildContext context,
+    SessionSnapshot? current,
+    String placeholder,
+  ) {
+    final model = widget.model, strings = widget.strings;
+    final raw = jsonObject(current?.metadata);
+    final state = jsonObject(raw['session'] ?? raw);
+    final caps = jsonObject(raw['capabilities'] ?? state['capabilities']);
+    final access = jsonObject(state['access']);
+    final ready =
+        model.foreground &&
+        model.authenticated &&
+        model.fresh &&
+        current != null &&
+        !model.busy;
+    final inspectOffline = current != null && model.isReadingOffline;
+    final canChooseMode =
+        ready && model.draftEditable && model.composerSendMode != 'steer';
+    final canChooseFollowUp = ready && model.effectiveFollowUp != null;
+    final workMode = model.draftOptions['workMode'];
+    final computer = model.computer?.id;
+    final generation = model.selectionGeneration;
+    var controls = <ComposerTool, ComposerControl>{};
+    void control(
+      ComposerTool tool,
+      VoidCallback? action, {
+      String? label,
+      IconData? icon,
+      String? iconName,
+      double? usage,
+      ChatQuota? quota,
+    }) {
+      final guarded = action == null
+          ? null
+          : () {
+              if (!mounted ||
+                  model.selectionGeneration != generation ||
+                  model.computer?.id != computer) {
+                return;
+              }
+              action();
+            };
+      controls[tool] = ComposerControl(
+        label: label ?? composerToolName(context, tool),
+        icon: icon ?? composerToolIcon(tool),
+        iconName: iconName,
+        usage: usage,
+        quota: quota,
+        contextRing: tool == ComposerTool.context,
+        action: guarded,
+      );
+    }
 
-  double? _contextRatio(Json state) {
-    final usage = jsonObject(state['contextUsage']);
-    final used = usage['usedTokens'], total = usage['contextWindow'];
-    return used is num && total is num && total > 0
-        ? (used / total).clamp(0, 1).toDouble()
-        : 0;
+    control(
+      ComposerTool.panel,
+      computer == null
+          ? null
+          : () => showComposerTools(
+              context,
+              read: () => model.composerPreferences,
+              update: (value) {
+                if (mounted) model.setComposerPreferences(computer, value);
+              },
+              controls: controls,
+              placeholder: placeholder,
+            ),
+    );
+    control(
+      ComposerTool.permissions,
+      ready
+          ? () => _withScope((scope) => sessionPermissions(context, scope))
+          : null,
+      label: sessionPermissionLabel(context, state),
+      iconName: permissionIconName(textValue(state['permissionMode'])),
+    );
+    if (current != null) {
+      control(
+        ComposerTool.context,
+        () => _withScope((scope) => contextUsageDialog(context, scope)),
+        usage: contextRatio(state),
+      );
+    }
+    control(
+      ComposerTool.collapse,
+      () => setState(() => _composerCollapsed = !_composerCollapsed),
+      label: _composerCollapsed
+          ? words(context, '展开输入区', 'Show composer')
+          : words(context, '收起输入区', 'Hide composer'),
+      icon: _composerCollapsed
+          ? Icons.keyboard_arrow_up
+          : Icons.keyboard_arrow_down,
+    );
+    control(
+      ComposerTool.attachments,
+      model.canAttach && !_pickingAttachment ? _pickFile : null,
+      label: strings.t('Add attachment'),
+    );
+    control(
+      ComposerTool.model,
+      inspectOffline || ready && current.capabilities.models
+          ? () => modelDialog(context, model, strings)
+          : null,
+      label: [
+        if (current?.model.isNotEmpty == true)
+          textValue(state['modelDisplayName']).isNotEmpty
+              ? textValue(state['modelDisplayName'])
+              : current!.model
+        else
+          strings.t('Model'),
+        if (current?.effort.isNotEmpty == true)
+          reasoningLabel(context, current!.effort),
+      ].join(' · '),
+    );
+    final quota = current == null ? null : model.chatQuota(current);
+    if (inspectOffline || quota?.visible == true) {
+      control(
+        ComposerTool.quota,
+        () => _withScope((scope) => openChatQuota(context, scope)),
+        quota: quota,
+      );
+    }
+    control(
+      ComposerTool.skills,
+      ready
+          ? () => _withScope((scope) => skillPickerDialog(context, scope))
+          : null,
+    );
+    control(
+      ComposerTool.sendMode,
+      canChooseFollowUp ? () => _chooseFollowUp(context, current) : null,
+      label: model.effectiveFollowUp == 'steer'
+          ? words(context, '引导', 'Guide')
+          : words(context, '排队', 'Queue'),
+      icon: model.effectiveFollowUp == 'steer'
+          ? Icons.turn_right
+          : Icons.schedule,
+    );
+    control(
+      ComposerTool.plan,
+      canChooseMode &&
+              caps['plan'] != false &&
+              current.session.provider == Provider.codex
+          ? () => model.setDraftOption(
+              'workMode',
+              workMode == 'plan' ? 'default' : 'plan',
+            )
+          : null,
+    );
+    control(
+      ComposerTool.goal,
+      canChooseMode &&
+              (caps['goal'] == true ||
+                  access['canUseGoal'] == true &&
+                      state['goalRuntimeAvailable'] != false)
+          ? () => model.setDraftOption(
+              'workMode',
+              workMode == 'goal' ? 'default' : 'goal',
+            )
+          : null,
+    );
+    return controls;
   }
 
   Future<void> _withScope(Future<void> Function(SessionBusiness) task) async {
@@ -1121,166 +1892,120 @@ class ChatPageState extends State<ChatPage> {
     }
   }
 
-  Widget _sendActions(BuildContext context, SessionSnapshot? current) {
-    final model = widget.model, s = widget.strings;
-    final enabled = model.draftEditable && !model.busy;
-    final modes = <String, String>{
-      'send': words(context, '发送新消息', 'New message'),
-      if (model.queueAvailable)
-        'queue': words(context, '排队发送', 'Queue message'),
-      if (current?.capabilities.steer == true)
-        'steer': words(context, '补充当前任务', 'Steer current task'),
-    };
-    final raw = jsonObject(current?.metadata);
-    final state = raw['session'] is Map ? jsonObject(raw['session']) : raw;
-    final caps = jsonObject(raw['capabilities'] ?? state['capabilities']);
-    final access = jsonObject(state['access']);
-    final workModes = <String, String>{
-      'default': words(context, '普通模式', 'Normal mode'),
-      if (caps['plan'] != false) 'plan': words(context, '计划模式', 'Plan mode'),
-      if (caps['goal'] == true ||
-          current?.session.provider == Provider.codex &&
-              access['canUseGoal'] == true &&
-              state['goalRuntimeAvailable'] != false)
-        'goal': words(context, '目标模式', 'Goal mode'),
-    };
-    Widget select(
-      String option,
-      String selected,
-      Map<String, String> choices, {
-      bool active = true,
-    }) {
-      final selectedChoice = choices.containsKey(selected)
-          ? selected
-          : choices.keys.first;
-      final label = choices[selectedChoice]!;
-      return PopupMenuButton<String>(
-        enabled: enabled && active,
-        tooltip: label,
-        onSelected: (value) => model.setDraftOption(option, value),
-        itemBuilder: (_) => [
-          for (final row in choices.entries)
-            CheckedPopupMenuItem<String>(
-              value: row.key,
-              checked: row.key == selectedChoice,
-              height: bridgeChoiceMenuItemHeight,
-              child: Text(row.value),
+  Future<void> _chooseFollowUp(
+    BuildContext context,
+    SessionSnapshot? target, {
+    bool includeStop = false,
+  }) async {
+    final model = widget.model;
+    final computer = model.computer?.id;
+    final generation = model.selectionGeneration;
+    final option = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text(words(context, '发送方式', 'Delivery mode')),
+        children: [
+          for (final (id, icon, label, enabled) in [
+            (
+              'queue',
+              Icons.schedule,
+              words(context, '完成后发送', 'Send when done'),
+              model.queueAvailable && !model.busy,
+            ),
+            (
+              'steer',
+              Icons.turn_right,
+              words(context, '补充当前任务', 'Steer current task'),
+              target?.capabilities.steer == true && !model.busy,
+            ),
+            if (includeStop)
+              (
+                'stop',
+                Icons.stop,
+                words(context, '停止', 'Stop'),
+                model.canStopComposer,
+              ),
+          ])
+            ListTile(
+              leading: Icon(icon),
+              title: Text(label),
+              enabled: enabled,
+              trailing: model.effectiveFollowUp == id
+                  ? const Icon(Icons.check)
+                  : null,
+              onTap: enabled ? () => Navigator.pop(context, id) : null,
             ),
         ],
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 40),
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 10),
-          decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.surfaceContainerLow,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(
-              color: Theme.of(context).colorScheme.outlineVariant,
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Flexible(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 11),
-                ),
-              ),
-              const Icon(Icons.keyboard_arrow_down, size: 14),
-            ],
-          ),
-        ),
+      ),
+    );
+    if (!mounted ||
+        option == null ||
+        computer == null ||
+        model.selectionGeneration != generation) {
+      return;
+    }
+    if (option == 'stop' && target != null) {
+      await model.stopComposer(target);
+    } else if (!model.busy &&
+        (option == 'queue' ? model.queueAvailable : model.steerAvailable)) {
+      model.setComposerPreferences(
+        computer,
+        model.composerPreferences.withFollowUp(option),
       );
     }
+  }
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final stacked =
-            constraints.maxWidth < 340 ||
-            MediaQuery.textScalerOf(context).scale(13) > 18;
-        final selection = <Widget>[
-          IconButton(
-            onPressed: model.canAttach && !_pickingAttachment
-                ? _pickFile
-                : null,
-            tooltip: s.t('Add attachment'),
-            icon: const Icon(Icons.attach_file, size: 22),
-          ),
-          Expanded(child: select('mode', model.sendMode, modes)),
-          const SizedBox(width: 6),
-          Expanded(
-            child: select(
-              'workMode',
-              textValue(model.draftOptions['workMode'] ?? 'default'),
-              workModes,
-              active: model.sendMode != 'steer',
-            ),
-          ),
-          const SizedBox(width: 6),
-        ];
-        final actions = <Widget>[
-          if (current?.capabilities.stop == true) ...[
-            TextButton(
-              onPressed: !model.fresh || model.busy
-                  ? null
-                  : () => model.perform((value, id) {
-                      if (value.controlToken != current!.controlToken) {
-                        throw StateError(
-                          'The task changed; refresh before stopping',
-                        );
-                      }
-                      return model.repository.stop(current, id);
-                    }),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.stop, size: 14),
-                  Text(
-                    words(context, '停止', 'Stop'),
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 6),
-          ],
-          FilledButton(
-            onPressed:
-                (model.canSend && !_pickingAttachment) ||
-                    model.sendingChatAttachments
-                ? model.send
-                : null,
-            style: FilledButton.styleFrom(
-              minimumSize: const Size(52, 40),
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              textStyle: Theme.of(context).textTheme.labelLarge
-                  ?.copyWith(fontSize: 13),
-            ),
-            child: model.busy && !model.sendingChatAttachments
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : Text('${s.t('Send')} ↑'),
-          ),
-        ];
-        return stacked
-            ? Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(children: selection),
-                  const SizedBox(height: 6),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: actions,
-                  ),
-                ],
-              )
-            : Row(children: [...selection, ...actions]);
-      },
+  Widget _submitComposer(BuildContext context, SessionSnapshot? current) {
+    final model = widget.model;
+    final offline = model.offlineComposer || model.isReadingOffline;
+    final running = !offline && current?.running == true;
+    final stop = running && !model.hasComposerDraft;
+    final mode = model.composerSendMode;
+    final label = offline
+        ? words(context, '存入待发', 'Save to outbox')
+        : stop
+        ? words(context, '停止', 'Stop')
+        : model.sendingMessage
+        ? words(context, '正在发送…', 'Sending…')
+        : mode == 'steer'
+        ? words(context, '引导', 'Guide')
+        : running
+        ? words(context, '排队', 'Queue')
+        : widget.strings.t('Send');
+    final choices = running && !stop;
+    return ComposerToolButton(
+      key: const Key('composer-submit'),
+      primary: true,
+      stop: stop,
+      menuLabel: choices ? words(context, '发送方式', 'Delivery mode') : null,
+      onMenu:
+          choices &&
+              (model.canStopComposer ||
+                  model.fresh && !model.busy && mode != null)
+          ? () => _chooseFollowUp(context, current, includeStop: true)
+          : null,
+      display: model.composerPreferences.style(ComposerTool.submit),
+      control: ComposerControl(
+        label: label,
+        icon: stop
+            ? Icons.stop
+            : !offline && mode == 'steer'
+            ? Icons.turn_right
+            : running
+            ? Icons.schedule
+            : Icons.arrow_upward,
+        action: stop
+            ? model.canStopComposer
+                  ? () => model.stopComposer(current!)
+                  : null
+            : offline
+            ? model.canStoreOfflineMessage && !_pickingAttachment
+                  ? model.storeOfflineMessage
+                  : null
+            : model.canSend && !_pickingAttachment
+            ? model.send
+            : null,
+      ),
     );
   }
 

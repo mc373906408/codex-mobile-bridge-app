@@ -183,7 +183,7 @@ class OutputDirectiveBuilder extends MarkdownElementBuilder {
                 ClipboardData(text: textValue(data['source'])),
               ),
               icon: const Icon(Icons.copy),
-              label: Text(words(context, '复制批注源码', 'Copy comment source')),
+              label: Text(words(context, '复制批注源码', 'Copy review source')),
             ),
           ],
         ),

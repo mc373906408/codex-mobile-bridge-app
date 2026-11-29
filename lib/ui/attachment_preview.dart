@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import '../l10n/strings.dart';
+import 'image_preview_dialog.dart';
 
 typedef ImagePreviewAccess = ({Listenable changes, bool Function() allowed});
 
@@ -27,6 +28,8 @@ class AttachmentImage extends StatelessWidget {
     this.loadOriginal,
     this.access,
     this.onEdit,
+    this.onReuse,
+    this.onSave,
   });
 
   final Uint8List bytes;
@@ -39,6 +42,7 @@ class AttachmentImage extends StatelessWidget {
   final Future<Uint8List> Function()? loadOriginal;
   final ImagePreviewAccess? access;
   final VoidCallback? onEdit;
+  final Future<void> Function(Uint8List)? onReuse, onSave;
 
   Widget _image(ResizeImage thumbnail) => Image(
     image: thumbnail,
@@ -68,6 +72,8 @@ class AttachmentImage extends StatelessWidget {
         loadOriginal: loadOriginal ?? () => Future.value(bytes),
         access: access,
         editable: onEdit != null,
+        onReuse: onReuse,
+        onSave: onSave,
       ),
     );
     if (edit == true && context.mounted && access?.allowed() != false) {
@@ -104,6 +110,8 @@ class _AttachmentPreview extends StatefulWidget {
     required this.loadOriginal,
     required this.access,
     required this.editable,
+    this.onReuse,
+    this.onSave,
   });
 
   final String name;
@@ -112,6 +120,7 @@ class _AttachmentPreview extends StatefulWidget {
   final Future<Uint8List> Function() loadOriginal;
   final ImagePreviewAccess? access;
   final bool editable;
+  final Future<void> Function(Uint8List)? onReuse, onSave;
 
   @override
   State<_AttachmentPreview> createState() => _AttachmentPreviewState();
@@ -146,74 +155,22 @@ class _AttachmentPreviewState extends State<_AttachmentPreview> {
     }
   }
 
-  Widget _image(Uint8List? original) {
-    final thumbnail = Image(
-      image: widget.thumbnail,
-      fit: BoxFit.contain,
-      semanticLabel: widget.name,
-      errorBuilder: (_, _, _) =>
-          Center(child: Text(widget.strings.t('Image unavailable'))),
-    );
-    if (original == null) return thumbnail;
-    return Image(
-      image: _resized(original, 2400),
-      fit: BoxFit.contain,
-      semanticLabel: widget.name,
-      frameBuilder: (_, child, frame, sync) =>
-          frame == null && !sync ? thumbnail : child,
-      errorBuilder: (_, _, _) => thumbnail,
-    );
+  Future<void> _perform(Future<void> Function(Uint8List) callback) async {
+    if (widget.access?.allowed() == false) return;
+    final bytes = _original ?? await widget.loadOriginal();
+    if (!mounted || widget.access?.allowed() == false) return;
+    await callback(bytes);
   }
 
-  Widget _dialog(BuildContext context, bool allowed) => Dialog.fullscreen(
-    key: const Key('image-preview-dialog'),
-    child: SafeArea(
-      child: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(18, 8, 8, 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    allowed ? widget.name : '',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                ),
-                if (allowed && _failed)
-                  IconButton(
-                    tooltip: widget.strings.t('Retry'),
-                    onPressed: _upgrade,
-                    icon: const Icon(Icons.refresh),
-                  ),
-                if (allowed && widget.editable)
-                  IconButton(
-                    tooltip: widget.strings.t('Edit image'),
-                    onPressed: () => Navigator.pop(context, true),
-                    icon: const Icon(Icons.edit_outlined),
-                  ),
-                IconButton(
-                  tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
-                  onPressed: () => Navigator.pop(context),
-                  icon: const Icon(Icons.close),
-                ),
-              ],
-            ),
-          ),
-          Expanded(
-            child: allowed
-                ? InteractiveViewer(
-                    minScale: 1,
-                    maxScale: 5,
-                    child: SizedBox.expand(child: _image(_original)),
-                  )
-                : Center(child: Text(widget.strings.t('Image unavailable'))),
-          ),
-        ],
-      ),
-    ),
+  Widget _dialog(BuildContext context, bool allowed) => BridgeImagePreview(
+    name: widget.name,
+    image: _original == null ? widget.thumbnail : _resized(_original!, 2400),
+    allowed: allowed,
+    close: () => Navigator.pop(context),
+    loadFailed: _failed,
+    onEdit: widget.editable ? () => Navigator.pop(context, true) : null,
+    onReuse: widget.onReuse == null ? null : () => _perform(widget.onReuse!),
+    onSave: widget.onSave == null ? null : () => _perform(widget.onSave!),
   );
 
   @override

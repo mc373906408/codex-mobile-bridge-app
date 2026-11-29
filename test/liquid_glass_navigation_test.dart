@@ -1,3 +1,5 @@
+import 'support/mobile_navigation.dart';
+
 import 'package:bridge_mobile/app.dart';
 import 'package:bridge_mobile/ui/design/accessibility_bridge.dart';
 import 'package:bridge_mobile/ui/design/bridge_theme.dart';
@@ -75,7 +77,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 350));
       final connects = repository.connects;
       for (final tab in ['settings', 'computers', 'computers', 'chats']) {
-        await tester.tap(find.byKey(ValueKey('tab-$tab')));
+        await selectDestination(tester, tab);
         await tester.pumpAndSettle();
         expect(model.computer, computerA);
         expect(model.selected, sessionA);
@@ -103,7 +105,7 @@ void main() {
       final repository = FakeRepository();
       await tester.pumpWidget(BridgeApp(repository: repository));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('tab-chats')));
+      await selectDestination(tester, 'chats');
       await tester.pumpAndSettle();
       expect(find.text('Choose computer'), findsOneWidget);
       expect(repository.connects, 0);
@@ -141,7 +143,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(model.selected, isNull);
     expect(model.computer, computerA);
-    expect(find.byKey(const ValueKey('tab-chats')), findsOneWidget);
+    expect(find.byKey(const Key('bridge-mobile-menu')), findsOneWidget);
     expect(
       (await repository.draft(sessionA, 'account-a')).text,
       'Draft before back',

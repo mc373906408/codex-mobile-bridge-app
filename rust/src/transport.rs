@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::api::types::{AuthStatus, Computer, ConnectionType};
+use crate::archive::is_hex;
 use crate::error::{BridgeError, Result};
+use crate::persistence::DeliveryOwner;
 use crate::security::GatewayAddress;
 
 pub const MAX_FILE: usize = 20 * 1024 * 1024;
@@ -48,8 +50,11 @@ pub struct Transport {
     status: RwLock<AuthStatus>,
     auth_lock: tokio::sync::Mutex<()>,
     credential_epoch: AtomicU64,
+    sync_owner: RwLock<Option<(u64, DeliveryOwner)>>,
     relay_auth_generation: AtomicU64,
     relay: Option<crate::relay::Relay>,
+    archive_context: Option<(std::sync::Arc<crate::persistence::Store>, Computer)>,
+    archive_namespace: RwLock<String>,
 }
 
 impl Transport {
@@ -88,12 +93,15 @@ impl Transport {
         Ok(Self {
             address,
             client,
+            archive_namespace: RwLock::new(credentials.draft_identity.clone()),
             credentials: RwLock::new(credentials),
             status: RwLock::new(AuthStatus::default()),
             auth_lock: tokio::sync::Mutex::new(()),
             credential_epoch: AtomicU64::new(0),
+            sync_owner: RwLock::new(None),
             relay_auth_generation: AtomicU64::new(0),
             relay: None,
+            archive_context: None,
         })
     }
 
@@ -116,6 +124,14 @@ impl Transport {
         self.relay
             .as_ref()
             .ok_or_else(|| BridgeError::Invalid("Not an encrypted relay connection".into()))
+    }
+
+    pub(crate) fn attach_archive(
+        &mut self,
+        store: std::sync::Arc<crate::persistence::Store>,
+        computer: Computer,
+    ) {
+        self.archive_context = Some((store, computer));
     }
 
     pub fn export_credentials(&self) -> Result<Option<String>> {
@@ -152,22 +168,96 @@ impl Transport {
         self.credential_epoch.load(Ordering::Acquire)
     }
 
+    pub(crate) fn sync_owner(&self) -> Option<DeliveryOwner> {
+        if !self.status().authenticated {
+            return None;
+        }
+        let proof = self.sync_owner.read().unwrap();
+        proof.as_ref().and_then(|(epoch, owner)| {
+            (*epoch == self.authentication_epoch()).then(|| owner.clone())
+        })
+    }
+
+    pub(crate) fn verified_sync_owner(value: &Value, namespace: &str) -> Option<DeliveryOwner> {
+        let sync = &value["sessionSync"];
+        let gateway = sync["gatewayId"].as_str()?;
+        let identity = sync["identity"].as_str()?;
+        let draft_identity = value["draftIdentity"].as_str()?;
+        (value["authenticated"] == true
+            && sync["version"] == 1
+            && is_hex(gateway, 32)
+            && is_hex(identity, 64)
+            && is_hex(namespace, 64)
+            && namespace == draft_identity)
+            .then(|| DeliveryOwner {
+                gateway: gateway.into(),
+                identity: identity.into(),
+                namespace: namespace.into(),
+            })
+    }
+
     pub(crate) fn invalidate_epoch(&self, expected: Option<u64>) {
+        self.reject_epoch(expected, None)
+            .expect("credential invalidation does not access the archive");
+    }
+
+    fn reject_epoch(&self, expected: Option<u64>, archive_status: Option<&str>) -> Result<()> {
         let mut credentials = self.credentials.write().unwrap();
         if expected.is_some_and(|epoch| epoch != self.credential_epoch.load(Ordering::Acquire)) {
-            return;
+            return Ok(());
         }
+        // Cancel old cache writers before waiting for the archive transaction.
         self.credential_epoch.fetch_add(1, Ordering::AcqRel);
         *credentials = Credentials {
             base_url: self.address.base.clone(),
             ..Default::default()
         };
+        *self.sync_owner.write().unwrap() = None;
         *self.status.write().unwrap() = AuthStatus::default();
+        if let (Some(status), Some((store, computer))) = (archive_status, &self.archive_context)
+            && !self.archive_namespace.read().unwrap().is_empty()
+            && let Some(archive) = store.existing_archive()?
+        {
+            archive.set_account_status(
+                &computer.id,
+                Some(&self.archive_namespace.read().unwrap()),
+                status,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn rejection_status(value: &Value) -> &str {
+        match value["authStatus"].as_str() {
+            Some("expired") => "expired",
+            Some("revoked") => "revoked",
+            _ => "unknownRejected",
+        }
+    }
+
+    async fn rejected_response(&self, response: Response, epoch: u64) -> Result<Response> {
+        let code = response.status().as_u16();
+        let value = Self::bounded_bytes(response, 16_384)
+            .await
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .unwrap_or(Value::Null);
+        self.reject_epoch(Some(epoch), Some(Self::rejection_status(&value)))?;
+        if code == 401 {
+            Err(BridgeError::Unauthenticated)
+        } else {
+            Err(BridgeError::Http {
+                status: code,
+                code: "unauthenticated".into(),
+                message: "Authentication rejected".into(),
+            })
+        }
     }
 
     fn begin_authentication(&self) {
         let _credentials = self.credentials.write().unwrap();
         self.credential_epoch.fetch_add(1, Ordering::AcqRel);
+        *self.sync_owner.write().unwrap() = None;
         *self.status.write().unwrap() = AuthStatus::default();
     }
 
@@ -242,10 +332,18 @@ impl Transport {
         }
         let url = self.address.endpoint(path, query)?;
         if let Some(relay) = &self.relay {
+            let epoch = self.authentication_epoch();
             let path = &url[url::Position::BeforePath..];
-            return relay
+            let response = relay
                 .request_with_headers(method, path, Some(body), content_type, &headers)
-                .await;
+                .await?;
+            return if response.status().as_u16() == 401
+                || path == "/api/auth" && response.status().as_u16() == 403
+            {
+                self.rejected_response(response, epoch).await
+            } else {
+                Ok(response)
+            };
         }
         let (cookie, csrf, epoch) = {
             let value = self.credentials.read().unwrap();
@@ -288,10 +386,15 @@ impl Transport {
         if response.status().is_redirection() {
             return Err(BridgeError::Redirect);
         }
-        if response.status().as_u16() == 401 {
-            // A late response from an old read must not revoke a newer login.
+        if response.status().as_u16() == 401 && path == "/api/logout" {
             self.invalidate_epoch(Some(epoch));
             return Err(BridgeError::Unauthenticated);
+        }
+        if response.status().as_u16() == 401
+            || path == "/api/auth" && response.status().as_u16() == 403
+        {
+            // A late response from an old read must not revoke a newer login.
+            return self.rejected_response(response, epoch).await;
         }
         if response.status().is_success() {
             self.capture_cookies(&response, epoch);
@@ -346,11 +449,16 @@ impl Transport {
     }
 
     pub async fn get(&self, path: &str, query: &[(&str, String)]) -> Result<Value> {
-        Self::decode(
+        let epoch = self.authentication_epoch();
+        let value = Self::decode(
             self.request(Method::GET, path, query, None, "application/json")
                 .await?,
         )
-        .await
+        .await?;
+        if path == "/api/auth" && value["authenticated"] != true {
+            self.reject_epoch(Some(epoch), Some(Self::rejection_status(&value)))?;
+        }
+        Ok(value)
     }
 
     pub async fn post(&self, path: &str, query: &[(&str, String)], value: &Value) -> Result<Value> {
@@ -385,6 +493,7 @@ impl Transport {
     }
 
     async fn authenticate_inner(&self) -> Result<AuthStatus> {
+        let epoch = self.authentication_epoch();
         let relay_generation = if let Some(relay) = &self.relay {
             Some(relay.ensure_session().await?)
         } else {
@@ -399,7 +508,6 @@ impl Transport {
                 .store(generation, Ordering::Release);
         }
         if value["authenticated"] != true {
-            self.invalidate();
             return Ok(AuthStatus {
                 passwordless: value["passwordless"] == true,
                 ..Default::default()
@@ -410,12 +518,27 @@ impl Transport {
             .filter(|v| !v.is_empty())
             .ok_or_else(|| BridgeError::Protocol("missing CSRF token".into()))?;
         let mut credentials = self.credentials.write().unwrap();
+        if self.authentication_epoch() != epoch {
+            return Err(BridgeError::Cancelled);
+        }
         credentials.csrf = csrf.to_owned();
         credentials.draft_identity = value["draftIdentity"]
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| crate::security::fingerprint(&(&self.address.base, csrf)));
+        *self.archive_namespace.write().unwrap() = credentials.draft_identity.clone();
+        *self.sync_owner.write().unwrap() =
+            Self::verified_sync_owner(&value, &credentials.draft_identity)
+                .map(|owner| (epoch, owner));
+        if let (Some(owner), Some((store, computer))) = (
+            Self::verified_sync_owner(&value, &credentials.draft_identity),
+            &self.archive_context,
+        ) && let Some(archive) = store.existing_archive()?
+        {
+            let scope = archive.bind(&computer.id, &owner)?;
+            archive.name_account(&scope, &computer.name)?;
+        }
         let status = AuthStatus {
             authenticated: true,
             computer_name: value["computer"]["name"]

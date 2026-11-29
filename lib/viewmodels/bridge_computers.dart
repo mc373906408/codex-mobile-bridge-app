@@ -264,7 +264,10 @@ extension BridgeComputers on BridgeViewModel {
     _notify();
   }
 
-  Future<void> removeComputer(Computer value) async {
+  Future<void> removeComputer(
+    Computer value, {
+    bool eraseArchive = false,
+  }) async {
     if (_disposed ||
         value.connectionType == ConnectionType.relay ||
         busy ||
@@ -291,7 +294,7 @@ extension BridgeComputers on BridgeViewModel {
         // Detach before cleanup so a foreground transition cannot reconnect it.
         _clearConnectionState();
       }
-      await repository.removeComputer(value);
+      await repository.unlinkComputer(value, eraseArchive: eraseArchive);
       _stagedAttachments.removeWhere(
         (scope, _) => scope.$1.computerId == value.id,
       );

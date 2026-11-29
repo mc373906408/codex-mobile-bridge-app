@@ -1,5 +1,6 @@
 pub mod claude;
 pub mod codex;
+pub(crate) mod conversation_sync;
 pub mod deepseek;
 mod desktop;
 pub(crate) use desktop::parse_sessions as parse_desktop_sessions;
@@ -243,31 +244,70 @@ pub fn finish_snapshot(
 }
 
 pub async fn snapshot(transport: &Transport, session: &SessionRef) -> Result<SessionSnapshot> {
+    if let Some(snapshot) = conversation_sync::snapshot(transport, session, None).await? {
+        return Ok(snapshot);
+    }
     match session.provider {
         Provider::Codex => codex::snapshot(transport, session).await,
         Provider::Claude => claude::snapshot(transport, session).await,
         Provider::Deepseek => deepseek::snapshot(transport, session).await,
-        Provider::Zcode => {
+        Provider::Zcode | Provider::Antigravity => {
             let value = desktop::detail(transport, session, None).await?;
             desktop::parse_snapshot(&value, session, &transport.identity(), false)
         }
     }
 }
 
-pub async fn history(
+// Older gateways may omit identity metadata on history-only responses. Keep
+// their online pages readable, but never use those responses as cache authority.
+pub(super) fn history_snapshot(session: &SessionRef, history: HistoryPage) -> SessionSnapshot {
+    SessionSnapshot {
+        session: session.clone(),
+        title: String::new(),
+        cwd: String::new(),
+        connected: false,
+        running: false,
+        status: String::new(),
+        model: String::new(),
+        effort: String::new(),
+        capabilities: CapabilitySet::default(),
+        approvals: vec![],
+        history,
+        control_token: String::new(),
+        account_identity: String::new(),
+        sequence: -1,
+        notice: String::new(),
+        metadata: "{}".into(),
+    }
+}
+
+pub(crate) async fn snapshot_page(
     transport: &Transport,
     session: &SessionRef,
     before: &str,
-) -> Result<HistoryPage> {
+) -> Result<SessionSnapshot> {
     if before.len() > 16_384 {
         return Err(BridgeError::Invalid("History cursor is too large".into()));
     }
+    if !before.contains('.')
+        && let Some(snapshot) =
+            conversation_sync::snapshot(transport, session, Some(before)).await?
+    {
+        return Ok(snapshot);
+    }
     match session.provider {
-        Provider::Codex => codex::history(transport, session, Some(before)).await,
-        Provider::Claude => claude::history(transport, session, before).await,
-        Provider::Deepseek => deepseek::history(transport, session, before).await,
-        Provider::Zcode => {
-            desktop::parse_history(&desktop::detail(transport, session, Some(before)).await?)
+        Provider::Codex => codex::snapshot_page(transport, session, Some(before)).await,
+        _ => {
+            let value = desktop::detail(transport, session, Some(before)).await?;
+            if !value.get("session").is_some_and(Value::is_object) {
+                return Ok(history_snapshot(session, desktop::parse_history(&value)?));
+            }
+            desktop::parse_snapshot(
+                &value,
+                session,
+                &transport.identity(),
+                session.provider == Provider::Claude,
+            )
         }
     }
 }
@@ -283,7 +323,9 @@ pub async fn sessions(
         Provider::Codex => codex::sessions(transport, computer, query, offset).await,
         Provider::Claude => claude::sessions(transport, computer, query, offset).await,
         Provider::Deepseek => deepseek::sessions(transport, computer, query, offset).await,
-        Provider::Zcode => desktop::sessions(transport, computer, provider, query, offset).await,
+        Provider::Zcode | Provider::Antigravity => {
+            desktop::sessions(transport, computer, provider, query, offset).await
+        }
     }
 }
 

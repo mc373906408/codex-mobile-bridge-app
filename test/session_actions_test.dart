@@ -5,16 +5,318 @@ import 'package:bridge_mobile/app.dart';
 import 'package:bridge_mobile/data/bridge_repository.dart';
 import 'package:bridge_mobile/viewmodels/bridge_view_model.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/fake_repository.dart';
+import 'support/mobile_parity_fixture.dart';
 
 void main() {
+  for (final width in [390.0, 1024.0]) {
+    testWidgets('explicit menu close and copied details exit at width $width', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, 844);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      String? copied;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = (call.arguments as Map)['text'] as String;
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+      final repository = MobileParityRepository()..cliNetworkMode = true;
+      final model = BridgeViewModel(repository);
+      try {
+        await model.initialize();
+        await model.selectComputer(computerA);
+        await model.openSession(sessionA);
+        model.editDraft('Keep the draft');
+        await tester.pumpWidget(
+          BridgeApp(repository: repository, viewModel: model),
+        );
+        await tester.pumpAndSettle();
+        Future<void> tap(Finder target) async {
+          await Scrollable.ensureVisible(tester.element(target), alignment: .5);
+          await tester.pumpAndSettle();
+          await tester.tap(target);
+          await tester.pumpAndSettle();
+        }
+
+        await tap(find.byKey(const Key('chat-session-menu')));
+        await tap(find.byTooltip('Close'));
+        expect(find.text('Send management'), findsNothing);
+        await tap(find.byKey(const Key('chat-session-menu')));
+        await tap(find.text('Check CLI network'));
+        await tap(find.text('Recover after tasks finish…'));
+        expect(find.text('Recover the shared service?'), findsOneWidget);
+        await tap(find.text('Back to results'));
+        await tap(find.text('Review force recovery scope…'));
+        expect(find.text('Synthetic affected chat'), findsOneWidget);
+        await tap(find.text('Back to results'));
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.text('Send management'), findsOneWidget);
+        await tap(find.text('Check CLI network'));
+        await tap(find.byTooltip('Close'));
+        expect(find.text('Back to chat menu'), findsNothing);
+        expect(find.text('Send management'), findsNothing);
+        await tap(find.byKey(const Key('chat-session-menu')));
+        await tap(find.text('Chat details'));
+        await tap(find.byTooltip('Copy Session ID'));
+        expect(copied, sessionA.id);
+        expect(find.text('Back to chat menu'), findsNothing);
+        expect(model.selected, sessionA);
+        expect(model.draftText, 'Keep the draft');
+        expect(repository.writes, hasLength(1));
+        expect(repository.writes.single.$1, SessionCommand.cliNetwork);
+        expect(repository.writes.single.$2['action'], 'forcePreview');
+        expect(repository.sends, 0);
+        expect(repository.stops, 0);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        model.dispose();
+        await tester.pump();
+      }
+    });
+  }
+
+  for (final delete in [false, true]) {
+    testWidgets(
+      'confirmed ${delete ? 'deletion' : 'archive'} closes the menu',
+      (tester) async {
+        final repository = MobileParityRepository();
+        final model = BridgeViewModel(repository);
+        try {
+          await model.initialize();
+          await model.selectComputer(computerA);
+          await model.openSession(sessionA);
+          await tester.pumpWidget(
+            BridgeApp(repository: repository, viewModel: model),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const Key('chat-session-menu')));
+          await tester.pumpAndSettle();
+          final entry = find.text(
+            delete ? 'Delete permanently…' : 'Stop and archive…',
+          );
+          await Scrollable.ensureVisible(tester.element(entry), alignment: .5);
+          await tester.pumpAndSettle();
+          await tester.tap(entry);
+          await tester.pumpAndSettle();
+          final confirm = find.widgetWithText(
+            FilledButton,
+            delete ? 'Delete permanently' : 'Confirm archive',
+          );
+          await Scrollable.ensureVisible(
+            tester.element(confirm),
+            alignment: .5,
+          );
+          await tester.pumpAndSettle();
+          await tester.runAsync(() async {
+            await tester.tap(confirm);
+          });
+          await tester.pumpAndSettle();
+          expect(find.text('Back to chat menu'), findsNothing);
+          expect(model.selected, isNull);
+          expect(
+            repository.writes.single.$1,
+            delete ? SessionCommand.delete : SessionCommand.archive,
+          );
+          expect(repository.sends, 0);
+          expect(repository.stops, 0);
+        } finally {
+          await tester.pumpWidget(const SizedBox.shrink());
+          model.dispose();
+          await tester.pump();
+        }
+      },
+    );
+  }
+
+  testWidgets(
+    'secondary menu cancellation retains the original title and draft',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final repository = MobileParityRepository()..deletionRetry = true;
+      final model = BridgeViewModel(repository);
+      await model.initialize();
+      await model.selectComputer(computerA);
+      await model.openSession(sessionA);
+      model.editDraft('Original draft');
+      await tester.pumpWidget(
+        BridgeApp(repository: repository, viewModel: model),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('chat-session-menu')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Rename chat'));
+      await tester.pumpAndSettle();
+      final nameField = find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.byType(TextField),
+      );
+      await tester.enterText(nameField, 'Unsaved title');
+      tester.testTextInput.hide();
+      await tester.tap(find.text('Back to chat menu'));
+      await tester.pumpAndSettle();
+      expect(find.text('Unsaved title'), findsNothing);
+      await tester.tap(find.byTooltip('Rename chat'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(nameField).controller!.text,
+        model.snapshot!.title,
+      );
+      await tester.tap(find.text('Back to chat menu'));
+      await tester.pumpAndSettle();
+      for (final label in ['Stop and archive…', 'Delete permanently…']) {
+        final target = find.text(label);
+        await Scrollable.ensureVisible(tester.element(target), alignment: .5);
+        await tester.pumpAndSettle();
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+        if (label.startsWith('Delete')) {
+          expect(
+            tester
+                .widget<FilledButton>(
+                  find.widgetWithText(FilledButton, 'Delete permanently'),
+                )
+                .onPressed,
+            isNull,
+          );
+          expect(
+            find.textContaining('earlier deletion is unconfirmed'),
+            findsOneWidget,
+          );
+        }
+        final cancel = find.text('Cancel');
+        await Scrollable.ensureVisible(tester.element(cancel), alignment: .5);
+        await tester.pumpAndSettle();
+        await tester.tap(cancel);
+        await tester.pumpAndSettle();
+        expect(find.text('Send management'), findsOneWidget);
+      }
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(model.draftText, 'Original draft');
+      expect(repository.writes, isEmpty);
+      expect(repository.sends, 0);
+      expect(repository.stops, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+      model.dispose();
+      await tester.pump();
+    },
+  );
+  testWidgets('desktop clients retain Bridge-local naming and categories', (
+    tester,
+  ) async {
+    final session = SessionRef(
+      computerId: computerA.id,
+      provider: Provider.deepseek,
+      id: 'local-sidebar',
+      environment: 'local',
+      entry: '',
+    );
+    final repository = _MenuRepository();
+    repository.onSnapshot = (session) async => snapshotFor(
+      session,
+      metadata: '{"capabilities":{"rename":false,"organization":false}}',
+    );
+    final model = BridgeViewModel(repository);
+    await model.initialize();
+    await model.selectComputer(computerA);
+    await model.openSession(session);
+    await tester.pumpWidget(
+      BridgeApp(repository: repository, viewModel: model),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('chat-session-menu')));
+    await tester.pumpAndSettle();
+    expect(find.text('Projects'), findsOneWidget);
+    expect(find.text('Section'), findsOneWidget);
+    await tester.tap(find.byTooltip('Rename chat'));
+    await tester.pumpAndSettle();
+    expect(find.text('Only applies in Bridge'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(repository.sends, 0);
+    expect(repository.stops, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+    model.dispose();
+    await tester.pump();
+  });
+
+  testWidgets('wide menu follows its trigger and clamps after rotation', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1024, 768);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final repository = _MenuRepository();
+    repository.onSnapshot = (session) async =>
+        snapshotFor(session, metadata: '{"access":{"canConfigure":true}}');
+    final model = BridgeViewModel(repository);
+    await model.initialize();
+    await model.selectComputer(computerA);
+    await model.openSession(sessionA);
+    await tester.pumpWidget(
+      BridgeApp(repository: repository, viewModel: model),
+    );
+    await tester.pumpAndSettle();
+    final title = find.byKey(const Key('chat-session-menu'));
+    final anchor = tester.getRect(title);
+    await tester.tap(title);
+    await tester.pumpAndSettle();
+    final menu = find.byKey(const Key('session-menu-popover'));
+    expect(tester.getRect(menu).left, anchor.left);
+    expect(tester.getRect(menu).top, anchor.bottom + 4);
+    expect(tester.getRect(menu).width, 290);
+    tester.view.physicalSize = const Size(844, 390);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(menu).top, 8);
+    expect(tester.getRect(menu).bottom, lessThanOrEqualTo(382));
+    await tester.tap(find.byTooltip('Rename chat'));
+    await tester.pumpAndSettle();
+    expect(find.text('Back to chat menu'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Send management'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(menu, findsNothing);
+    expect(model.selected, sessionA);
+    expect(repository.sends, 0);
+    expect(repository.stops, 0);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    model.dispose();
+    await tester.pump();
+  });
+
   for (final changedAccount in [false, true]) {
     testWidgets(
       'open chat menu before reading authority, changed account: $changedAccount',
       (tester) async {
-        final repository = FakeRepository();
+        final repository = _MenuRepository();
+        repository.onSnapshot = (session) async =>
+            snapshotFor(session, metadata: '{"access":{"canConfigure":true}}');
         final model = BridgeViewModel(repository);
         await model.initialize();
         await model.selectComputer(computerA);
@@ -31,13 +333,16 @@ void main() {
           expect(session, sessionA);
           return delayed.future;
         };
-        await tester.tap(find.byTooltip('Chat tools'));
+        await tester.tap(find.byKey(const Key('chat-session-menu')));
         await tester.pumpAndSettle();
-        expect(find.text('Files, Git & terminal'), findsOneWidget);
+        expect(find.text('Send management'), findsOneWidget);
         expect(snapshotReads, 0);
 
-        await tester.tap(find.text('Rename'));
+        await tester.tap(find.byTooltip('Rename chat'));
         await tester.pumpAndSettle();
+        expect(snapshotReads, 0);
+        await tester.tap(find.text('Save'));
+        await tester.pump();
         expect(snapshotReads, 1);
         expect(find.byType(AlertDialog), findsNothing);
         delayed.complete(
@@ -48,12 +353,12 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(
-          find.byType(AlertDialog),
-          changedAccount ? findsNothing : findsOneWidget,
+          find.textContaining('Account changed'),
+          changedAccount ? findsOneWidget : findsNothing,
         );
         expect(
-          find.byType(SnackBar),
-          changedAccount ? findsOneWidget : findsNothing,
+          find.text('Send management'),
+          changedAccount ? findsNothing : findsOneWidget,
         );
 
         await tester.pumpWidget(const SizedBox.shrink());
@@ -178,7 +483,7 @@ Future<void> _checkMenu(
   bool pinned = false,
   bool listPinned = false,
 }) async {
-  final repository = FakeRepository();
+  final repository = _MenuRepository();
   repository.onSessions = (_, _, _, _) async => SessionPage(
     sessions: [
       SessionSummary(
@@ -207,17 +512,13 @@ Future<void> _checkMenu(
     await tester.longPress(find.text('A quieter workspace'));
     await tester.pumpAndSettle();
     expect(find.byType(SnackBar), findsNothing);
-    expect(find.text('Files, Git & terminal'), findsOneWidget);
-    expect(find.text(pinned ? 'Unpin' : 'Pin'), findsOneWidget);
-    final sheet = find.byType(DraggableScrollableSheet);
-    final archiveAction = find.text(archived ? 'Restore chat' : 'Archive chat');
-    await tester.scrollUntilVisible(
-      archiveAction,
-      100,
-      scrollable: find.descendant(of: sheet, matching: find.byType(Scrollable)),
+    expect(find.text('Send management'), findsOneWidget);
+    expect(find.text(pinned ? 'Unpin chat' : 'Pin chat'), findsOneWidget);
+    final archiveAction = find.text(
+      archived ? 'Restore chat' : 'Stop and archive…',
     );
     expect(archiveAction, findsOneWidget);
-    Navigator.of(tester.element(sheet)).pop();
+    Navigator.of(tester.element(find.text('Send management'))).pop();
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   }
@@ -249,5 +550,18 @@ SessionSnapshot _snapshot(SessionRef session, Map<String, Object?> metadata) {
     sequence: base.sequence,
     notice: base.notice,
     metadata: jsonEncode(metadata),
+  );
+}
+
+class _MenuRepository extends FakeRepository {
+  @override
+  Future<BusinessReply> sessionCommand(
+    SessionSnapshot snapshot,
+    String id,
+    SessionCommand command,
+    Map<String, dynamic> parameters,
+  ) async => BusinessReply(
+    outcome: OperationOutcome(id: id, kind: OutcomeKind.accepted, message: ''),
+    data: '{}',
   );
 }

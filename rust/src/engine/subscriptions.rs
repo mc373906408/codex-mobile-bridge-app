@@ -18,7 +18,7 @@ struct WatchStep<'a> {
 
 impl Engine {
     pub async fn watch(
-        &self,
+        self: &Arc<Self>,
         session: SessionRef,
         id: String,
         mut emit: impl FnMut(GatewayEvent) -> bool + Send,
@@ -62,7 +62,7 @@ impl Engine {
     }
 
     async fn watch_loop(
-        &self,
+        self: &Arc<Self>,
         subscription: &Subscription<'_>,
         emit: &mut (impl FnMut(GatewayEvent) -> bool + Send),
     ) {
@@ -82,9 +82,11 @@ impl Engine {
                 }
                 Err(error) => error,
             };
-            if matches!(error, BridgeError::Cancelled)
-                || !report_watch_error(subscription, &error, emit)
-            {
+            if matches!(error, BridgeError::Cancelled) {
+                break;
+            }
+            let offline = self.watch_unreachable(&error).await;
+            if !report_watch_error(subscription, &error, offline, emit) {
                 break;
             }
             failures = failures.saturating_add(1);
@@ -93,23 +95,97 @@ impl Engine {
         }
     }
 
+    async fn watch_unreachable(&self, error: &BridgeError) -> bool {
+        match error {
+            BridgeError::Network => true,
+            BridgeError::Relay(code) => matches!(
+                code.as_str(),
+                "gateway_offline" | "unavailable" | "reconnecting" | "capacity"
+            ),
+            BridgeError::Http {
+                status: 502 | 503 | 504 | 522 | 523 | 524 | 530,
+                ..
+            } => {
+                match tokio::time::timeout(
+                    Duration::from_secs(3),
+                    self.transport.get("/api/auth", &[]),
+                )
+                .await
+                {
+                    Ok(Ok(value)) => value["online"] == false,
+                    Ok(Err(
+                        BridgeError::Unauthenticated
+                        | BridgeError::Tls
+                        | BridgeError::Redirect
+                        | BridgeError::Http {
+                            status: 401 | 403, ..
+                        },
+                    )) => false,
+                    _ => true,
+                }
+            }
+            _ => false,
+        }
+    }
+
     async fn read_watch_step(
-        &self,
+        self: &Arc<Self>,
         step: WatchStep<'_>,
         emit: &mut (impl FnMut(GatewayEvent) -> bool + Send),
     ) -> Result<bool> {
-        let current = self.snapshot(step.session).await?;
+        let current = self.view_snapshot(step.session).await?;
         let sequence = current.sequence;
         let epoch = current.history.epoch.clone();
         let start = current.history.before.clone();
         let running = current.running;
+        let sync_version = serde_json::from_str::<Value>(&current.metadata)
+            .ok()
+            .and_then(|meta| {
+                meta["bridgeSync"]["sourceVersion"]
+                    .as_str()
+                    .map(str::to_owned)
+            });
         if !emit(GatewayEvent {
             subscription_id: step.id.into(),
             snapshot: Some(current),
             authentication_required: false,
             message: String::new(),
+            offline: false,
         }) {
             return Err(BridgeError::Cancelled);
+        }
+        if epoch == adapters::conversation_sync::EPOCH {
+            if let Some(version) = sync_version {
+                loop {
+                    let started = tokio::time::Instant::now();
+                    let params = if running {
+                        json!({"ifVersion":version})
+                    } else {
+                        json!({"ifVersion":version,"waitMs":8000})
+                    };
+                    let changed = adapters::conversation_sync::read(
+                        &self.transport,
+                        step.session,
+                        "watch",
+                        &params,
+                    )
+                    .await?;
+                    let minimum = Duration::from_millis(if running {
+                        500
+                    } else if changed["waitSupported"] == true {
+                        250
+                    } else {
+                        2400
+                    });
+                    tokio::time::sleep(minimum.saturating_sub(started.elapsed())).await;
+                    if changed["notModified"] != true || changed["version"] != version {
+                        break;
+                    }
+                }
+            } else {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            return Ok(step.use_changes);
         }
         if step.session.provider == Provider::Codex {
             if !step.use_changes || epoch.is_empty() {
@@ -158,6 +234,7 @@ impl Engine {
 fn report_watch_error(
     subscription: &Subscription<'_>,
     error: &BridgeError,
+    offline: bool,
     emit: &mut (impl FnMut(GatewayEvent) -> bool + Send),
 ) -> bool {
     let authentication_required = matches!(error, BridgeError::Unauthenticated);
@@ -166,5 +243,6 @@ fn report_watch_error(
         snapshot: None,
         authentication_required,
         message: error.to_string(),
+        offline,
     }) && !authentication_required
 }

@@ -83,7 +83,7 @@ void main() {
   }, variant: platforms);
 
   for (final scale in [1.0, 2.0]) {
-    testWidgets('chat header omits the device name at scale $scale', (
+    testWidgets('chat list shows the saved device name at scale $scale', (
       tester,
     ) async {
       tester.view.physicalSize = const Size(320, 640);
@@ -108,11 +108,11 @@ void main() {
         find.byTooltip('设计工作室的 MacBook Pro / Design Studio'),
         findsNothing,
       );
-      expect(find.text('设计工作室的 MacBook Pro / Design Studio'), findsNothing);
+      expect(find.text('设计工作室的 MacBook Pro / Design Studio'), findsOneWidget);
       expect(find.byKey(const Key('provider-picker')), findsOneWidget);
-      for (final action in ['Inbox', 'New chat', 'Refresh']) {
+      for (final action in ['bridge-mobile-menu', 'new-chat']) {
         expect(
-          tester.getRect(find.byTooltip(action)).right,
+          tester.getRect(find.byKey(ValueKey(action))).right,
           lessThanOrEqualTo(320),
         );
       }
@@ -166,7 +166,7 @@ void main() {
       expect(model.computer?.id, computerA.id);
       expect(model.computerName(model.computer!), '书房工作电脑');
       expect(repository.savedComputerNames.values, contains('书房工作电脑'));
-      expect(find.text('书房工作电脑'), findsNothing);
+      expect(find.text('书房工作电脑'), findsOneWidget);
       expect(find.byKey(const Key('provider-picker')), findsOneWidget);
       expect(find.byKey(const Key('connected-computer')), findsNothing);
       expect(repository.sends + repository.creates + repository.stops, 0);

@@ -5,11 +5,14 @@ import 'package:flutter/material.dart';
 
 import '../../data/bridge_repository.dart';
 import '../../l10n/strings.dart';
-import '../../viewmodels/bridge_view_model.dart';
 import '../../viewmodels/cloud_view_model.dart';
 import '../../notifications/notification_controller.dart';
 import '../cloud_home.dart';
+import '../business/appearance_settings.dart';
+import '../business/common.dart';
+import '../business/history_transfer.dart';
 import '../design/bridge_theme.dart';
+import '../design/viewport_panel_anchor.dart';
 import '../pages/chat_page.dart';
 import '../pages/connection_page.dart';
 import '../pages/session_list_page.dart';
@@ -40,13 +43,28 @@ class BridgeShell extends StatefulWidget {
 }
 
 class _BridgeShellState extends State<BridgeShell> {
-  final _chatNavigator = GlobalKey<NavigatorState>();
+  final _chatPage = GlobalKey<ChatPageState>();
   final _storage = PageStorageBucket();
+  final _panelGeometry = ViewportPanelGeometry();
+
+  @override
+  void dispose() {
+    _panelGeometry.dispose();
+    super.dispose();
+  }
+
+  double _backDrag = 0;
 
   void _back() {
+    final route = ModalRoute.of(context);
+    if (route?.willHandlePopInternally == true) {
+      route!.didPop(null);
+      return;
+    }
     final model = widget.model;
     if (model.busy) return;
     if (widget.navigation.tab == AppTab.chats && model.selected != null) {
+      if (_chatPage.currentState?.backFromWorkspace() == true) return;
       model.backToSessions();
     } else {
       widget.navigation.select(AppTab.computers);
@@ -57,90 +75,112 @@ class _BridgeShellState extends State<BridgeShell> {
   Widget build(BuildContext context) {
     final model = widget.model, s = widget.strings;
     final tab = widget.navigation.tab;
-    final wide =
-        MediaQuery.sizeOf(context).width >= 840 &&
-        MediaQuery.textScalerOf(context).scale(16) < 25.6;
-    final detail = tab == AppTab.chats && model.selected != null && !wide;
+    final connected = tab == AppTab.chats && model.authenticated;
     return PopScope<Object?>(
       canPop: tab == AppTab.computers && !model.busy,
       onPopInvokedWithResult: (didPop, result) {
         if (!didPop) _back();
       },
       child: Scaffold(
-        extendBody: !wide,
-        bottomNavigationBar: detail
+        extendBody: !connected,
+        bottomNavigationBar: connected
             ? null
             : BridgeTabBar(navigation: widget.navigation, strings: s),
         body: SafeArea(
-          bottom: detail,
-          child: PageStorage(
-            bucket: _storage,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                IndexedStack(
-                  index: tab.index,
-                  children: [
-                    TickerMode(
-                      enabled: tab == AppTab.computers,
-                      child: CloudHome(
-                        model: model,
-                        cloud: widget.cloud,
-                        strings: s,
-                        onCloud: widget.onCloud,
-                        onComputer: widget.onComputer,
-                        onInbox: () => _inbox(context),
-                        unreadCount:
-                            widget.notifications?.inbox
-                                .where(
-                                  (entry) =>
-                                      !model.readInbox.contains(entry.id),
-                                )
-                                .length ??
-                            0,
+          bottom: connected,
+          child: ViewportPanelScope(
+            geometry: _panelGeometry,
+            child: PageStorage(
+              bucket: _storage,
+              child: Stack(
+                key: _panelGeometry.viewportKey,
+                fit: StackFit.expand,
+                children: [
+                  IndexedStack(
+                    index: tab.index,
+                    children: [
+                      TickerMode(
+                        enabled: tab == AppTab.computers,
+                        child: CloudHome(
+                          model: model,
+                          cloud: widget.cloud,
+                          strings: s,
+                          onCloud: widget.onCloud,
+                          onComputer: widget.onComputer,
+                          onInbox: () => _inbox(context),
+                          unreadCount:
+                              widget.notifications?.inbox
+                                  .where(
+                                    (entry) =>
+                                        !model.readInbox.contains(entry.id),
+                                  )
+                                  .length ??
+                              0,
+                        ),
                       ),
-                    ),
-                    TickerMode(
-                      enabled: tab == AppTab.chats,
-                      child: Column(
-                        children: [
-                          if (model.loading)
-                            const LinearProgressIndicator(minHeight: 2),
-                          if (model.relayRecovering && !model.loading)
-                            Padding(
-                              padding: const EdgeInsets.all(12),
-                              child: Row(
-                                children: [
-                                  const CupertinoActivityIndicator(radius: 8),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Text(
-                                      s.notice('Reconnecting to the desktop…'),
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .bodySmall,
+                      TickerMode(
+                        enabled: tab == AppTab.chats,
+                        child: Column(
+                          children: [
+                            if (model.loading)
+                              const LinearProgressIndicator(minHeight: 2),
+                            if (model.relayRecovering && !model.loading)
+                              Padding(
+                                padding: const EdgeInsets.all(12),
+                                child: Row(
+                                  children: [
+                                    const CupertinoActivityIndicator(radius: 8),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Text(
+                                        s.notice(
+                                          'Reconnecting to the desktop…',
+                                        ),
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .bodySmall,
+                                      ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
-                            ),
-                          Expanded(
-                            child: wide
-                                ? _wideChat(context)
-                                : _chatStack(context),
-                          ),
-                        ],
+                            Expanded(child: _chatArea(context)),
+                          ],
+                        ),
+                      ),
+                      TickerMode(
+                        enabled: tab == AppTab.settings,
+                        child: widget.settings,
+                      ),
+                    ],
+                  ),
+                  if (model.archiveProgress case final progress? when connected)
+                    Positioned.fill(
+                      child: ListenableBuilder(
+                        listenable: _panelGeometry,
+                        builder: (context, _) => HistoryTransferPanel(
+                          key: ValueKey(model.computer!.id),
+                          model: model,
+                          computer: model.computer!,
+                          progress: progress,
+                          obstacles: _panelGeometry
+                              .obstacles(
+                                narrow: MediaQuery.sizeOf(context).width <= 720,
+                                chat: model.selected != null,
+                              )
+                              .toList(),
+                        ),
                       ),
                     ),
-                    TickerMode(
-                      enabled: tab == AppTab.settings,
-                      child: widget.settings,
+                  if (model.showError)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      top: 4,
+                      child: _error(context),
                     ),
-                  ],
-                ),
-                if (model.showError)
-                  Positioned(left: 0, right: 0, top: 4, child: _error(context)),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -236,6 +276,7 @@ class _BridgeShellState extends State<BridgeShell> {
       model: model,
       strings: s,
       onInbox: () => _inbox(context),
+      menu: model.authenticated ? _mobileMenu(context) : null,
       inboxUnreadCount:
           widget.notifications?.inbox
               .where((entry) => !model.readInbox.contains(entry.id))
@@ -256,51 +297,170 @@ class _BridgeShellState extends State<BridgeShell> {
     body: Builder(builder: _list),
   );
 
-  Widget _wideChat(BuildContext context) {
-    if (!widget.model.authenticated) return _listViewport(context);
-    return Row(
-      children: [
-        SizedBox(width: 340, child: _listViewport(context)),
-        const VerticalDivider(width: 1),
-        Expanded(
-          child: ChatPage(
-            model: widget.model,
-            strings: widget.strings,
-            showBack: false,
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _chatStack(BuildContext context) {
-    final session = widget.model.selected;
-    final detailKey = ValueKey(('chat-detail', session));
-    return Navigator(
-      key: _chatNavigator,
-      pages: [
-        MaterialPage<void>(
-          key: const ValueKey('conversation-list'),
-          child: _listViewport(context),
-        ),
-        if (session != null)
-          MaterialPage<void>(
-            key: detailKey,
-            child: PopScope<Object?>(
-              canPop: !widget.model.busy,
-              child: ChatPage(
-                model: widget.model,
-                strings: widget.strings,
-                showBack: true,
+  Widget _chatArea(BuildContext context) => LayoutBuilder(
+    builder: (context, bounds) {
+      final model = widget.model;
+      final wide = model.authenticated && bounds.maxWidth >= 1101;
+      final hasChat = model.authenticated && model.selected != null;
+      final showChat = wide || hasChat;
+      final listVisible = wide || !showChat;
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          Positioned.fill(
+            right: wide ? bounds.maxWidth - 310 : 0,
+            child: Offstage(
+              offstage: !listVisible,
+              child: TickerMode(
+                enabled: listVisible,
+                child: ExcludeFocus(
+                  excluding: !listVisible,
+                  child: _listViewport(context),
+                ),
               ),
             ),
           ),
+          if (wide)
+            const Positioned(
+              left: 310,
+              top: 0,
+              bottom: 0,
+              child: VerticalDivider(width: 1),
+            ),
+          Positioned.fill(
+            left: wide ? 311 : 0,
+            child: Offstage(
+              offstage: !showChat,
+              child: TickerMode(
+                enabled: showChat,
+                child: ExcludeFocus(
+                  excluding: !showChat,
+                  child: ChatPage(
+                    key: _chatPage,
+                    model: model,
+                    strings: widget.strings,
+                    showBack: !wide,
+                    menu: _mobileMenu(context),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (!wide && hasChat)
+            Positioned(
+              left: 0,
+              top: 0,
+              bottom: 0,
+              width: 18,
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onHorizontalDragStart: (_) => _backDrag = 0,
+                onHorizontalDragUpdate: (event) => _backDrag += event.delta.dx,
+                onHorizontalDragEnd: (event) {
+                  if (_backDrag > 80 ||
+                      _backDrag > 24 && event.primaryVelocity! > 400) {
+                    _back();
+                  }
+                  _backDrag = 0;
+                },
+              ),
+            ),
+        ],
+      );
+    },
+  );
+
+  Widget _mobileMenu(BuildContext context) {
+    final model = widget.model;
+    final items = [
+      (
+        'computers',
+        Icons.desktop_windows_outlined,
+        words(context, '返回电脑列表', 'Back to computers'),
+      ),
+      (
+        'inbox',
+        Icons.notifications_none,
+        words(context, '通知收件箱', 'Notification inbox'),
+      ),
+      ('refresh', Icons.refresh, words(context, '刷新页面', 'Reload page')),
+      (
+        'appearance',
+        Icons.palette_outlined,
+        words(context, '外观与显示', 'Appearance'),
+      ),
+      if (model.selected == null)
+        (
+          'dock',
+          Icons.apps,
+          !model.clientNavigationPreference('dock')
+              ? words(context, '显示底部 APP 图标', 'Show icons')
+              : words(context, '隐藏底部 APP 图标', 'Hide icons'),
+        ),
+      (
+        'settings',
+        Icons.settings_outlined,
+        words(context, '手机设置', 'Mobile settings'),
+      ),
+    ];
+    return PopupMenuButton<String>(
+      key: const Key('bridge-mobile-menu'),
+      tooltip: words(context, '更多', 'More'),
+      icon: const Icon(Icons.more_horiz),
+      enabled: true,
+      itemBuilder: (_) => [
+        for (final (id, icon, label) in items)
+          PopupMenuItem(
+            value: id,
+            key: ValueKey('mobile-menu-$id'),
+            enabled:
+                (id != 'inbox' || widget.notifications != null) &&
+                (id != 'refresh' || !model.busy),
+            child: Row(
+              spacing: 10,
+              children: [
+                Icon(icon, size: 18),
+                Flexible(child: Text(label)),
+              ],
+            ),
+          ),
       ],
-      onDidRemovePage: (page) {
-        if (page.key == detailKey &&
-            widget.model.selected == session &&
-            session != null) {
-          widget.model.backToSessions();
+      onSelected: (id) async {
+        switch (id) {
+          case 'computers':
+            await model.flushDraft();
+            if (mounted) widget.navigation.select(AppTab.computers);
+          case 'inbox':
+            _inbox(context);
+          case 'refresh':
+            if (model.selected case final session?) {
+              await model.openSession(session);
+            } else {
+              await model.refreshSessions();
+            }
+          case 'appearance':
+            await openAppearanceSettings(context, model);
+          case 'dock':
+            model.setClientNavigationPreference(
+              'dock',
+              !model.clientNavigationPreference('dock'),
+            );
+          case 'settings':
+            await Navigator.push<void>(
+              context,
+              MaterialPageRoute(
+                builder: (context) => BridgeVisualEnvironment(
+                  reduceTransparency: BridgeVisualEnvironment.opaque(context),
+                  nativeGlass: BridgeVisualEnvironment.usesNativeGlass(context),
+                  child: Scaffold(
+                    appBar: AppBar(
+                      title: Text(words(context, '手机设置', 'Mobile settings')),
+                    ),
+                    body: widget.settings,
+                  ),
+                ),
+              ),
+            );
         }
       },
     );

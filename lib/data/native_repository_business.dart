@@ -24,8 +24,9 @@ mixin _NativeBusiness on _NativeBridgeState {
     SessionSnapshot snapshot,
     String id,
     String path,
-    Uint8List bytes,
-  ) => _call(
+    Uint8List bytes, {
+    bool hostScope = false,
+  }) => _call(
     snapshot.session.computerId,
     (client) => client.uploadWorkspace(
       session: snapshot.session,
@@ -33,6 +34,7 @@ mixin _NativeBusiness on _NativeBridgeState {
       id: id,
       path: path,
       bytes: bytes,
+      hostScope: hostScope,
     ),
   );
   @override
@@ -151,6 +153,44 @@ mixin _NativeBusiness on _NativeBridgeState {
       account: snapshot.accountIdentity,
       path: path,
       archive: archive,
+      offset: offset,
+      etag: etag,
+    ),
+  );
+
+  @override
+  Future<DownloadChunk> downloadHostChunk(
+    SessionSnapshot snapshot,
+    String path,
+    bool archive,
+    int offset,
+    String etag,
+  ) => _call(
+    snapshot.session.computerId,
+    (client) => client.downloadHostChunk(
+      session: snapshot.session,
+      account: snapshot.accountIdentity,
+      path: path,
+      archive: archive,
+      offset: offset,
+      etag: etag,
+    ),
+  );
+
+  @override
+  Future<DownloadChunk> previewFileChunk(
+    SessionSnapshot snapshot,
+    String path,
+    int offset,
+    String etag, {
+    required bool hostScope,
+  }) => _call(
+    snapshot.session.computerId,
+    (client) => client.previewFileChunk(
+      session: snapshot.session,
+      account: snapshot.accountIdentity,
+      path: path,
+      hostScope: hostScope,
       offset: offset,
       etag: etag,
     ),

@@ -8,7 +8,7 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `slug`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`
 
 enum ApprovalKind { command, fileChange, questions, unsupported, structured }
 
@@ -430,12 +430,14 @@ class GatewayEvent {
   final SessionSnapshot? snapshot;
   final bool authenticationRequired;
   final String message;
+  final bool offline;
 
   const GatewayEvent({
     required this.subscriptionId,
     this.snapshot,
     required this.authenticationRequired,
     required this.message,
+    this.offline = false,
   });
 
   @override
@@ -443,7 +445,8 @@ class GatewayEvent {
       subscriptionId.hashCode ^
       snapshot.hashCode ^
       authenticationRequired.hashCode ^
-      message.hashCode;
+      message.hashCode ^
+      offline.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -453,7 +456,8 @@ class GatewayEvent {
           subscriptionId == other.subscriptionId &&
           snapshot == other.snapshot &&
           authenticationRequired == other.authenticationRequired &&
-          message == other.message;
+          message == other.message &&
+          offline == other.offline;
 }
 
 class HistoryPage {
@@ -629,6 +633,45 @@ class NotificationFeed {
           inbox == other.inbox;
 }
 
+class OfflineMessage {
+  final String id;
+  final String text;
+  final String state;
+  final PlatformInt64 createdAt;
+  final String error;
+  final int attachmentCount;
+
+  const OfflineMessage({
+    required this.id,
+    required this.text,
+    required this.state,
+    required this.createdAt,
+    required this.error,
+    required this.attachmentCount,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      text.hashCode ^
+      state.hashCode ^
+      createdAt.hashCode ^
+      error.hashCode ^
+      attachmentCount.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is OfflineMessage &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          text == other.text &&
+          state == other.state &&
+          createdAt == other.createdAt &&
+          error == other.error &&
+          attachmentCount == other.attachmentCount;
+}
+
 class OperationOutcome {
   final String id;
   final OutcomeKind kind;
@@ -703,17 +746,23 @@ class PendingOperation {
   final String action;
   final PlatformInt64 createdAt;
   final String message;
+  final String display;
 
   const PendingOperation({
     required this.id,
     required this.action,
     required this.createdAt,
     required this.message,
+    this.display = r"{}",
   });
 
   @override
   int get hashCode =>
-      id.hashCode ^ action.hashCode ^ createdAt.hashCode ^ message.hashCode;
+      id.hashCode ^
+      action.hashCode ^
+      createdAt.hashCode ^
+      message.hashCode ^
+      display.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -723,7 +772,8 @@ class PendingOperation {
           id == other.id &&
           action == other.action &&
           createdAt == other.createdAt &&
-          message == other.message;
+          message == other.message &&
+          display == other.display;
 }
 
 class ProjectOption {
@@ -769,7 +819,7 @@ class ProjectOption {
           entry == other.entry;
 }
 
-enum Provider { codex, claude, deepseek, zcode }
+enum Provider { codex, claude, deepseek, zcode, antigravity }
 
 class QuestionAnswer {
   final String questionId;

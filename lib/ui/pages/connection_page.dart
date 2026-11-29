@@ -6,6 +6,7 @@ import '../../l10n/strings.dart';
 import '../../viewmodels/bridge_view_model.dart';
 import '../../viewmodels/cloud_view_model.dart';
 import '../cloud_status_widgets.dart';
+import 'offline_history_page.dart';
 
 class ConnectionPage extends StatefulWidget {
   const ConnectionPage({
@@ -94,6 +95,13 @@ class ConnectionPageState extends State<ConnectionPage> {
                     : null,
                 child: Text(s.t('Reconnect')),
               ),
+              if (widget.model.archiveRepository != null)
+                OfflineHistoryEntry(
+                  key: ValueKey(computer.id),
+                  model: widget.model,
+                  computer: computer,
+                  strings: s,
+                ),
             ],
           ),
         ),
@@ -124,6 +132,13 @@ class ConnectionPageState extends State<ConnectionPage> {
               widget.model.computer?.baseUrl ?? '',
               style: Theme.of(context).textTheme.bodySmall,
             ),
+            if (computer != null && widget.model.archiveRepository != null)
+              OfflineHistoryEntry(
+                key: ValueKey(computer.id),
+                model: widget.model,
+                computer: computer,
+                strings: s,
+              ),
             const SizedBox(height: 28),
             TextField(
               controller: _username,

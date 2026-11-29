@@ -17,6 +17,7 @@ import 'ui/cloud_service_page.dart';
 import 'ui/cloud_status_widgets.dart';
 import 'ui/umeng_test_consent.dart';
 import 'ui/design/accessibility_bridge.dart';
+import 'ui/design/shared_typography.dart';
 import 'ui/design/bridge_theme.dart';
 import 'ui/navigation/app_navigation.dart';
 import 'ui/navigation/bridge_shell.dart';
@@ -335,6 +336,8 @@ class _BridgeAppState extends State<BridgeApp> with WidgetsBindingObserver {
       builder: (context, child) => BridgeVisualEnvironment(
         reduceTransparency: _accessibility.reduceTransparency,
         nativeGlass: _accessibility.nativeGlass,
+        flatSharedPages:
+            _model.authenticated && _navigation.tab == AppTab.chats,
         child: MediaQuery(
           data: MediaQuery.of(context).copyWith(
             textScaler: TextScaler.linear(
@@ -343,7 +346,10 @@ class _BridgeAppState extends State<BridgeApp> with WidgetsBindingObserver {
           ),
           child: ChatAppearanceScope(
             appearance: ChatAppearance(_model.presentation),
-            child: child!,
+            child: BridgeSharedTypography(
+              enabled: _model.authenticated && _navigation.tab == AppTab.chats,
+              child: child!,
+            ),
           ),
         ),
       ),

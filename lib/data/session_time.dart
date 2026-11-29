@@ -12,45 +12,38 @@ Map<String, dynamic> decodeSessionMetadata(String encoded) {
   return const {};
 }
 
-DateTime? parseSessionTime(Object? value, {bool milliseconds = false}) {
-  String? text = value is String ? value.trim() : null;
-  if (text != null && text.startsWith('"')) {
-    try {
-      final decoded = jsonDecode(text);
-      text = decoded is String ? decoded.trim() : null;
-    } on FormatException {
-      return null;
-    }
+DateTime? parseNativeChatTime(Object? value) {
+  if (value is num &&
+      value.isFinite &&
+      value > 0 &&
+      value <= 8640000000000000) {
+    return DateTime.fromMillisecondsSinceEpoch(value.toInt());
   }
-  final stamp = value is num ? value : num.tryParse(text ?? '');
-  if (stamp == null) {
-    return text == null ? null : DateTime.tryParse(text)?.toLocal();
-  }
-  if (!stamp.isFinite || stamp <= 0) return null;
-  final epoch = milliseconds || stamp >= 100000000000 ? stamp : stamp * 1000;
-  if (epoch > 8640000000000000) return null;
-  return DateTime.fromMillisecondsSinceEpoch(epoch.round());
-}
-
-DateTime? lastSnapshotMessageTime(SessionSnapshot snapshot) {
-  for (final message in snapshot.history.messages.reversed) {
-    if (message.role == 'user' || message.role == 'assistant') {
-      return parseSessionTime(
-        decodeSessionMetadata(message.metadata)['timestamp'],
-      );
-    }
+  if (value is String &&
+      RegExp(r'^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$').hasMatch(value)) {
+    return DateTime.tryParse(value)?.toLocal();
   }
   return null;
 }
 
-DateTime? sessionUpdateTime(
-  SessionSummary session,
-  Map<String, dynamic> data,
-) =>
-    parseSessionTime(data['updated_at_ms'], milliseconds: true) ??
-    parseSessionTime(data['updatedAt']) ??
-    parseSessionTime(data['updated_at']) ??
-    parseSessionTime(session.updatedAt);
+String chatClock(DateTime time) =>
+    '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
+
+String chatListTime(DateTime time) =>
+    '${chatClock(time)} ${time.month.toString().padLeft(2, '0')}/${time.day.toString().padLeft(2, '0')}';
+
+DateTime? lastSnapshotUserInputTime(SessionSnapshot snapshot) {
+  for (final message in snapshot.history.messages.reversed) {
+    if (message.role != 'user') continue;
+    final metadata = decodeSessionMetadata(message.metadata);
+    if (metadata['interaction'] == 'response' ||
+        metadata['synthetic'] == true) {
+      continue;
+    }
+    return parseNativeChatTime(metadata['timestamp']);
+  }
+  return null;
+}
 
 String sessionListRevision(SessionSummary session) {
   if (session.updatedAt.isNotEmpty && session.updatedAt != 'null') {

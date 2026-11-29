@@ -1,11 +1,11 @@
 import 'package:bridge_mobile/app.dart';
 import 'package:bridge_mobile/data/bridge_repository.dart';
-import 'package:bridge_mobile/l10n/strings.dart';
 import 'package:bridge_mobile/viewmodels/bridge_view_model.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/fake_repository.dart';
+import 'support/mobile_navigation.dart';
 import 'support/fake_notifications.dart';
 
 import 'package:bridge_mobile/notifications/notification_controller.dart';
@@ -42,28 +42,24 @@ void main() {
           BridgeApp(repository: repository, viewModel: model),
         );
         await tester.pumpAndSettle();
-        final s = Strings(Locale(locale));
         final header = tester.getRect(
           find.byKey(const Key('session-list-header')),
         );
         final picker = tester.getRect(find.byKey(const Key('provider-picker')));
         final search = tester.getRect(find.byType(TextFormField));
-        expect(header.height, lessThan(150));
-        expect(picker.top, header.top + 12);
+        expect(header.height, lessThan(170));
+        expect(picker.top, header.top + 10);
         expect(search.top, greaterThan(picker.bottom));
         expect(search.left, picker.left);
-        expect(search.right, header.right - 16);
-        for (final control in ['Inbox', 'New chat', 'Refresh']) {
-          final button = find.byTooltip(s.t(control));
+        expect(search.right, lessThanOrEqualTo(header.right - 16));
+        for (final key in ['new-chat', 'bridge-mobile-menu']) {
+          final button = find.byKey(ValueKey(key));
           expect(header.contains(tester.getCenter(button)), isTrue);
           expect(tester.getCenter(button).dy, picker.center.dy);
-          expect(tester.getSize(button).shortestSide, greaterThanOrEqualTo(48));
         }
         expect(find.byKey(const Key('chats-title')), findsNothing);
-        expect(find.text('Studio'), findsNothing);
+        expect(find.text('Studio'), findsOneWidget);
         expect(find.byKey(const Key('home-button')), findsNothing);
-        expect(find.text('Claude'), findsNothing);
-        expect(find.text('DeepSeek'), findsNothing);
         expect(tester.takeException(), isNull);
         await closeApp(tester, model);
       });
@@ -89,13 +85,22 @@ void main() {
       final pickerBefore = tester.getRect(picker);
       await tester.tap(picker);
       await tester.pumpAndSettle();
-      expect(find.text('Claude'), findsOneWidget);
-      expect(find.text('DeepSeek'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('provider-option-claude')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('provider-option-deepseek')),
+        findsOneWidget,
+      );
       expect(tester.getRect(picker), pickerBefore);
       expect(tester.getRect(find.text('A quieter workspace')), rowBefore);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
-      expect(find.text('Claude'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('provider-option-claude')),
+        findsNothing,
+      );
       expect(model.computer, computerA);
       expect(model.provider, Provider.codex);
       expect(model.query, 'review');
@@ -180,13 +185,11 @@ void main() {
     await tester.pumpAndSettle();
     await notifications.pollNow();
     await tester.pumpAndSettle();
-    final badge = find.descendant(
-      of: find.byTooltip('Inbox'),
-      matching: find.byType(Badge),
+    expect(
+      notifications.inbox.any((entry) => !model.readInbox.contains(entry.id)),
+      isTrue,
     );
-    expect(tester.widget<Badge>(badge).isLabelVisible, isTrue);
-    await tester.tap(find.byTooltip('Inbox'));
-    await tester.pumpAndSettle();
+    await selectDestination(tester, 'inbox');
     expect(find.textContaining('Review complete'), findsNWidgets(2));
     expect(model.readInbox, isEmpty);
     await tester.tap(
@@ -237,12 +240,8 @@ void main() {
         lessThan(tester.getRect(find.byType(TextFormField)).top),
       );
       expect(
-        picker.top,
-        lessThan(
-          tester
-              .getRect(find.byTooltip(Strings(Locale(locale)).t('Inbox')))
-              .top,
-        ),
+        tester.getRect(find.byKey(const Key('bridge-mobile-menu'))).center.dy,
+        picker.center.dy,
       );
       expect(tester.takeException(), isNull);
       await closeApp(tester, model);

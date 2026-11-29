@@ -1,15 +1,30 @@
 import 'package:flutter/material.dart';
 
 import '../../data/bridge_repository.dart';
-import '../design/bridge_theme.dart';
+import '../design/bridge_picker.dart';
+import '../design/composer_icon.dart';
 import 'common.dart';
+
+String permissionIconName(String preset) => switch (preset) {
+  'ask' || 'default' || 'build' => 'permissions',
+  'auto-review' || 'guarded' => 'permission-review',
+  'full-access' ||
+  'bypassPermissions' ||
+  'auto-allow' ||
+  'yolo' => 'permission-full',
+  'acceptEdits' => 'edit',
+  'plan' => 'plan',
+  'desktop' => 'permission-desktop',
+  'mobile-ask' => 'permission-mobile',
+  _ => 'permission-custom',
+};
 
 String sessionPermissionLabel(BuildContext context, Json state) {
   final label = textValue(state['permissionLabel']);
   if (label.isNotEmpty) return label;
   return switch (state['permissionMode']) {
     'ask' => words(context, '请求批准', 'Ask for approval'),
-    'auto-review' => words(context, '帮我批准', 'Auto review'),
+    'auto-review' => words(context, '帮我批准', 'Approve for me'),
     'full-access' => words(context, '完全访问', 'Full access'),
     _ => words(context, '权限', 'Permissions'),
   };
@@ -18,7 +33,7 @@ String sessionPermissionLabel(BuildContext context, Json state) {
 Future<void> sessionPermissions(BuildContext context, SessionBusiness scope) =>
     showDialog<void>(
       context: context,
-      barrierColor: Colors.transparent,
+      barrierColor: const Color(0x66111827),
       builder: (_) => _PermissionDialog(scope: scope),
     );
 
@@ -161,8 +176,8 @@ class _PermissionDialogState extends State<_PermissionDialog> {
             words(context, '启用完全访问？', 'Enable full access?'),
             words(
               context,
-              '允许此会话访问电脑文件和网络，无需逐次批准。请确认你信任当前任务。',
-              'Allow this chat to access files and the network without individual approvals. Confirm that you trust this task.',
+              '允许此会话完全访问电脑文件和网络？请仅在信任任务内容时开启。',
+              'Allow this chat full access to computer files and the network? Enable only for tasks you trust.',
             ),
             danger: true,
           )) {
@@ -204,16 +219,16 @@ class _PermissionDialogState extends State<_PermissionDialog> {
           words(
             context,
             '需要额外权限时询问你。',
-            'Ask you when additional permissions are needed.',
+            'Ask you when extra permissions are needed.',
           ),
           Icons.shield_outlined,
         ),
         'auto-review' => (
-          words(context, '帮我批准', 'Auto review'),
+          words(context, '帮我批准', 'Approve for me'),
           words(
             context,
             '由 Codex 审核需要额外权限的操作。',
-            'Codex reviews actions that need additional permissions.',
+            'Codex reviews actions that need extra permissions.',
           ),
           Icons.verified_user_outlined,
         ),
@@ -222,7 +237,7 @@ class _PermissionDialogState extends State<_PermissionDialog> {
           words(
             context,
             '允许访问工作区外的文件和网络，无需逐次批准。',
-            'Allow access to files outside the workspace and the network without individual approvals.',
+            'Allow access to files outside the workspace and the network without individual approval.',
           ),
           Icons.bolt_outlined,
         ),
@@ -237,221 +252,190 @@ class _PermissionDialogState extends State<_PermissionDialog> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: scope.model,
     builder: (context, _) {
-      final theme = Theme.of(context), colors = theme.colorScheme;
+      final colors = Theme.of(context).colorScheme;
       return PopScope(
         canPop: !saving,
-        child: Dialog(
+        child: BridgePicker(
           key: const Key('session-permissions-dialog'),
-          backgroundColor: Colors.transparent,
-          elevation: 0,
-          insetPadding: const EdgeInsets.symmetric(
-            horizontal: 16,
-            vertical: 20,
-          ),
-          constraints: const BoxConstraints(maxWidth: 480),
-          child: BridgeGlass(
-            style: BridgeGlassStyle.regular,
-            radius: 20,
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        words(context, '会话权限', 'Chat permissions'),
-                        style: theme.textTheme.titleLarge?.copyWith(
-                          fontSize: 21,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    IconButton(
-                      key: const Key('close-permissions'),
-                      tooltip: words(context, '关闭', 'Close'),
-                      onPressed: saving ? null : () => Navigator.pop(context),
-                      icon: const Icon(Icons.close),
-                    ),
-                  ],
+          title: words(context, '会话权限', 'Chat permissions'),
+          closeKey: const Key('close-permissions'),
+          closeEnabled: !saving,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                words(
+                  context,
+                  '保存后从下一轮生效',
+                  'Applies from the next turn after saving',
                 ),
-                const SizedBox(height: 12),
-                Flexible(
-                  child: SingleChildScrollView(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Text(
-                          words(
-                            context,
-                            '保存后从下一轮生效',
-                            'Applies from the next turn',
-                          ),
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: colors.onSurfaceVariant,
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1.6,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 12),
+              if (loading || saving && pending != null)
+                const LinearProgressIndicator(minHeight: 2),
+              for (final option in options) ...[
+                Builder(
+                  builder: (context) {
+                    final (title, description, icon) = copyFor(context, option);
+                    final chosen = optionId(option) == selected;
+                    final allowed = available(option);
+                    return Semantics(
+                      selected: chosen,
+                      child: Material(
+                        color: chosen
+                            ? colors.primaryContainer
+                            : colors.surface,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          side: BorderSide(
+                            color: chosen
+                                ? colors.primary
+                                : colors.outlineVariant,
                           ),
                         ),
-                        const SizedBox(height: 16),
-                        if (loading || saving && pending != null)
-                          const LinearProgressIndicator(minHeight: 2),
-                        for (final option in options) ...[
-                          Builder(
-                            builder: (context) {
-                              final (title, description, icon) = copyFor(
-                                context,
-                                option,
-                              );
-                              final chosen = optionId(option) == selected;
-                              final allowed = available(option);
-                              return Semantics(
-                                selected: chosen,
-                                child: Material(
-                                  color: chosen
-                                      ? colors.primaryContainer
-                                      : colors.surfaceContainer,
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(12),
-                                    side: BorderSide(
-                                      color: chosen
-                                          ? colors.primary
-                                          : colors.outlineVariant,
-                                    ),
+                        child: InkWell(
+                          key: ValueKey('permission-${optionId(option)}'),
+                          borderRadius: BorderRadius.circular(14),
+                          onTap:
+                              current &&
+                                  !loading &&
+                                  !saving &&
+                                  pending == null &&
+                                  allowed
+                              ? () => save(option)
+                              : null,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 17,
+                              vertical: 19,
+                            ),
+                            child: Row(
+                              spacing: 16,
+                              children: [
+                                IconTheme(
+                                  data: IconThemeData(
+                                    color: allowed
+                                        ? colors.onSurface
+                                        : colors.onSurfaceVariant,
                                   ),
-                                  child: InkWell(
-                                    key: ValueKey(
-                                      'permission-${optionId(option)}',
-                                    ),
-                                    borderRadius: BorderRadius.circular(12),
-                                    onTap:
-                                        current &&
-                                            !loading &&
-                                            !saving &&
-                                            pending == null &&
-                                            allowed
-                                        ? () => save(option)
-                                        : null,
-                                    child: Padding(
-                                      padding: const EdgeInsets.all(16),
-                                      child: Row(
-                                        children: [
-                                          Icon(
-                                            icon,
-                                            color: allowed
-                                                ? colors.onSurface
-                                                : colors.onSurfaceVariant,
-                                            size: 24,
-                                          ),
-                                          const SizedBox(width: 14),
-                                          Expanded(
-                                            child: Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: [
-                                                Text(
-                                                  title,
-                                                  style: TextStyle(
-                                                    fontSize: 16,
-                                                    fontWeight: FontWeight.w600,
-                                                    color: allowed
-                                                        ? colors.onSurface
-                                                        : colors
-                                                              .onSurfaceVariant,
-                                                  ),
-                                                ),
-                                                const SizedBox(height: 6),
-                                                Text(
-                                                  allowed
-                                                      ? description
-                                                      : textValue(
-                                                          option['reason'],
-                                                        ).isNotEmpty
-                                                      ? textValue(
-                                                          option['reason'],
-                                                        )
-                                                      : words(
-                                                          context,
-                                                          '当前运行环境不支持此权限。',
-                                                          'Unavailable in this runtime.',
-                                                        ),
-                                                  style: TextStyle(
-                                                    fontSize: 12,
-                                                    height: 1.5,
-                                                    color:
-                                                        colors.onSurfaceVariant,
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                          if (chosen) ...[
-                                            const SizedBox(width: 10),
-                                            Icon(
-                                              Icons.check,
-                                              color: colors.primary,
-                                              size: 22,
-                                            ),
-                                          ],
-                                        ],
-                                      ),
-                                    ),
+                                  child: ComposerIcon(
+                                    icon,
+                                    name: permissionIconName(optionId(option)),
+                                    size: 24,
                                   ),
                                 ),
-                              );
-                            },
-                          ),
-                          const SizedBox(height: 12),
-                        ],
-                        if (!current ||
-                            error != null ||
-                            pending != null ||
-                            !loading && options.isEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 8),
-                            child: Text(
-                              !current
-                                  ? words(
-                                      context,
-                                      '聊天或运行环境已切换，请重新打开权限设置。',
-                                      'Chat or runtime changed. Reopen permission settings.',
-                                    )
-                                  : error != null
-                                  ? businessError(context, error)
-                                  : pending != null
-                                  ? words(
-                                      context,
-                                      '已提交权限设置，等待客户端确认。',
-                                      'Permission change submitted. Waiting for confirmation.',
-                                    )
-                                  : words(
-                                      context,
-                                      '当前客户端未提供可用的权限选项。',
-                                      'No permission options are available.',
-                                    ),
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: error != null
-                                    ? colors.error
-                                    : colors.onSurfaceVariant,
-                              ),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        title,
+                                        style: TextStyle(
+                                          fontSize: 16,
+                                          height: 1.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: allowed
+                                              ? colors.onSurface
+                                              : colors.onSurfaceVariant,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        allowed
+                                            ? description
+                                            : textValue(option['reason'])
+                                                  .isNotEmpty
+                                            ? textValue(option['reason'])
+                                            : words(
+                                                context,
+                                                '当前运行环境不支持此权限。',
+                                                'Unavailable in this runtime.',
+                                              ),
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          height: 1.55,
+                                          color: colors.onSurfaceVariant,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: chosen
+                                      ? IconTheme(
+                                          data: IconThemeData(
+                                            color: colors.primary,
+                                          ),
+                                          child: const ComposerIcon(
+                                            Icons.check,
+                                            size: 18,
+                                          ),
+                                        )
+                                      : null,
+                                ),
+                              ],
                             ),
                           ),
-                      ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(height: 10),
+              ],
+              if (!current ||
+                  error != null ||
+                  pending != null ||
+                  !loading && options.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    !current
+                        ? words(
+                            context,
+                            '聊天或运行环境已切换，请重新打开权限设置。',
+                            'Chat or runtime changed. Reopen permission settings.',
+                          )
+                        : error != null
+                        ? businessError(context, error)
+                        : pending != null
+                        ? words(
+                            context,
+                            '已提交权限设置，等待桌面确认。',
+                            'Permissions submitted. Waiting for desktop confirmation.',
+                          )
+                        : words(
+                            context,
+                            '当前客户端未提供可用的权限选项。',
+                            'No permission options are available.',
+                          ),
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: error != null
+                          ? colors.error
+                          : colors.onSurfaceVariant,
                     ),
                   ),
                 ),
-                if (error != null ||
-                    pending != null ||
-                    !loading && options.isEmpty)
-                  TextButton.icon(
-                    key: const Key('refresh-permissions'),
-                    onPressed: loading || saving || !current ? null : load,
-                    icon: const Icon(Icons.refresh),
-                    label: Text(words(context, '刷新', 'Refresh')),
-                  ),
-              ],
-            ),
+              if (error != null ||
+                  pending != null ||
+                  !loading && options.isEmpty)
+                TextButton.icon(
+                  key: const Key('refresh-permissions'),
+                  onPressed: loading || saving || !current ? null : load,
+                  icon: const Icon(Icons.refresh),
+                  label: Text(words(context, '刷新', 'Refresh')),
+                ),
+            ],
           ),
         ),
       );

@@ -1,3 +1,5 @@
+import 'support/mobile_navigation.dart';
+
 import 'dart:async';
 import 'dart:convert';
 
@@ -13,6 +15,11 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/fake_repository.dart';
+
+Finder skillCheckbox(String key) => find.descendant(
+  of: find.byKey(ValueKey(key)),
+  matching: find.byType(Checkbox),
+);
 
 class SkillsRepository extends FakeRepository {
   final requests = <Map<String, dynamic>>[];
@@ -130,7 +137,7 @@ void main() {
       final transcript = tester.element(
         find.byKey(const Key('chat-transcript')),
       );
-      await tester.tap(find.text('Skill'));
+      await openComposerTool(tester, 'Skill');
       await tester.pumpAndSettle();
       expect(find.byType(SkillPickerDialog), findsOneWidget);
       expect(
@@ -138,24 +145,20 @@ void main() {
         same(transcript),
       );
       expect(
-        tester.widget<ModalBarrier>(find.byType(ModalBarrier).last).color?.a ??
-            0,
-        0,
+        tester.widget<ModalBarrier>(find.byType(ModalBarrier).last).color,
+        const Color(0x66111827),
       );
       await tester.tap(find.byKey(const ValueKey('skill-skill-0')));
       await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const Key('done-skills')));
       await tester.tap(find.byKey(const Key('done-skills')));
       await tester.pumpAndSettle();
       expect(find.byType(SkillPickerDialog), findsNothing);
       expect(model.draftOptions['skills'], ['skill-0']);
-      await tester.tap(find.text('Skill'));
+      await openComposerTool(tester, 'Skill');
       await tester.pumpAndSettle();
       expect(
-        tester
-            .widget<CheckboxListTile>(
-              find.byKey(const ValueKey('skill-skill-0')),
-            )
-            .value,
+        tester.widget<Checkbox>(skillCheckbox('skill-skill-0')).value,
         isTrue,
       );
       await tester.tap(find.byKey(const Key('close-skills')));
@@ -183,14 +186,10 @@ void main() {
       await tester.enterText(find.byKey(const Key('skill-search')), 'Skill 8');
       await tester.pump(const Duration(milliseconds: 201));
       await tester.pumpAndSettle();
-      expect(
-        tester
-            .widget<CheckboxListTile>(
-              find.byKey(const ValueKey('skill-skill-8')),
-            )
-            .onChanged,
-        isNull,
-      );
+      await tester.tap(find.byKey(const ValueKey('skill-skill-8')));
+      await tester.pumpAndSettle();
+      expect(find.text('Select up to 8 Skills'), findsOneWidget);
+      expect((model.draftOptions['skills'] as List).length, 8);
       await tester.tap(find.byKey(const Key('refresh-skills')));
       await tester.pumpAndSettle();
       expect(repository.requests.last['refresh'], isTrue);
@@ -202,6 +201,51 @@ void main() {
       await finish(tester, model);
     },
   );
+
+  testWidgets('scrolling close to the end of Skills loads the next offset', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 740);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final repository = SkillsRepository()
+      ..read = (parameters) async {
+        final offset = parameters['offset'] as int;
+        return jsonEncode({
+          'total': 12,
+          'skills': [
+            for (var index = offset; index < (offset == 0 ? 10 : 12); index++)
+              {'id': 'paged-$index', 'displayName': 'Paged skill $index'},
+          ],
+        });
+      };
+    final model = await connected(repository);
+    await mount(tester, model);
+    expect(repository.requests.map((query) => query['offset']), [0]);
+    await tester.fling(
+      find.byKey(const Key('skill-list')),
+      const Offset(0, -260),
+      1400,
+    );
+    await tester.pumpAndSettle();
+    expect(repository.requests.map((query) => query['offset']), [0, 10]);
+    final finalRow = find.byKey(const Key('skill-paged-11'));
+    await tester.scrollUntilVisible(
+      finalRow,
+      100,
+      scrollable: find.descendant(
+        of: find.byKey(const Key('skill-list')),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(finalRow);
+    await tester.pumpAndSettle();
+    expect(model.draftOptions['skills'], ['paged-11']);
+    expect(repository.sends, 0);
+    await finish(tester, model);
+  });
 
   testWidgets(
     'late searches and a changed chat cannot overwrite results or another draft',
@@ -233,7 +277,7 @@ void main() {
       expect(find.text('Latest skill'), findsOneWidget);
       expect(find.text('Old result'), findsNothing);
       final choose = tester
-          .widget<CheckboxListTile>(find.byKey(const ValueKey('skill-latest')))
+          .widget<Checkbox>(skillCheckbox('skill-latest'))
           .onChanged!;
       await tester.runAsync(() => model.openSession(sessionB));
       await tester.pumpAndSettle();
@@ -241,11 +285,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(model.draftOptions['skills'] ?? [], isEmpty);
       expect(
-        tester
-            .widget<CheckboxListTile>(
-              find.byKey(const ValueKey('skill-latest')),
-            )
-            .onChanged,
+        tester.widget<Checkbox>(skillCheckbox('skill-latest')).onChanged,
         isNull,
       );
       await tester.tap(find.byKey(const Key('close-skills')));
@@ -321,8 +361,12 @@ void main() {
           final model = await connected(repository);
           await mount(tester, model, language: language);
           expect(tester.takeException(), isNull);
+          final done = find.byKey(const Key('done-skills'));
+          await tester.ensureVisible(done);
+          await tester.pumpAndSettle();
+          expect(done.hitTestable(), findsOneWidget);
           expect(
-            tester.getRect(find.byKey(const Key('done-skills'))).bottom,
+            tester.getRect(done).bottom,
             lessThanOrEqualTo(size.height - 140),
           );
           await tester.tap(find.byKey(const Key('done-skills')));

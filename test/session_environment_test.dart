@@ -50,7 +50,7 @@ void main() {
         ),
       ),
     );
-    expect(find.text('Desktop  /  bridge'), findsOneWidget);
+    expect(find.text('bridge · This computer'), findsOneWidget);
     expect(find.textContaining('local'), findsNothing);
     await tester.tap(find.text('A quieter workspace'));
     expect(opened?.environment, 'local');
@@ -110,7 +110,7 @@ void main() {
     await tester.tap(find.text('重新加载列表'));
     await tester.pumpAndSettle();
     expect(find.byType(SessionEnvironmentNotice), findsNothing);
-    expect(find.text('Studio  /  bridge'), findsOneWidget);
+    expect(find.text('bridge · 此电脑'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     model.dispose();
     await tester.pump();

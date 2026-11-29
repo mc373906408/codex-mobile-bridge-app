@@ -5,66 +5,83 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
-import 'package:flutter_highlight/flutter_highlight.dart';
-import 'package:flutter_highlight/themes/github.dart';
-import 'package:flutter_highlight/themes/atom-one-dark.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:markdown/markdown.dart' as md;
 
 import '../../data/bridge_repository.dart';
 import 'common.dart';
-import 'content_preview.dart';
+import '../design/bridge_picker.dart';
 import 'output_directives.dart';
 import 'workspace_page.dart';
 import 'appearance_settings.dart';
+import 'visualization.dart';
+import 'markdown_links.dart';
+import 'markdown_code_block.dart';
+import 'bridge_markdown.dart';
 
 class RichMessageText extends StatelessWidget {
   const RichMessageText({
     super.key,
     required this.text,
+    this.fontSize,
+    this.textColor,
     this.onLink,
     this.onPrompt,
     this.onFile,
+    this.visualization,
   });
   final String text;
+  final double? fontSize;
+  final Color? textColor;
   final void Function(String)? onLink;
   final void Function(String)? onPrompt;
   final void Function(String, int)? onFile;
+  final Widget Function(VisualizationReference)? visualization;
   @override
-  Widget build(BuildContext context) => MarkdownBody(
+  Widget build(BuildContext context) => BridgeMarkdown(
     data: text,
-    selectable: true,
+    blockSyntaxes: [if (visualization != null) VisualizationSyntax()],
     inlineSyntaxes: [OutputDirectiveSyntax(), _MathSyntax()],
     builders: {
-      'code': _CodeBuilder(),
+      'code': MarkdownCodeBuilder(),
       'latex': _MathBuilder(),
+      if (visualization != null)
+        'bridge-visualization': VisualizationBuilder(visualization!),
       'bridge-directive': OutputDirectiveBuilder(
         onPrompt: onPrompt,
         onFile: onFile,
       ),
     },
-    imageBuilder: (_, title, alt) => Text(
-      '[${words(context, '外部图片已阻止', 'External image blocked')}: ${alt ?? ''}]',
-    ),
+    imageBuilder: (uri, title, alt) =>
+        markdownImageLink(context, uri, title, alt),
     onTapLink: (_, href, _) {
       if (href != null) {
         if (onLink != null) {
           onLink!(href);
         } else {
-          Clipboard.setData(ClipboardData(text: href));
+          openMarkdownLink(context, href);
         }
       }
     },
-    styleSheet: MarkdownStyleSheet.fromTheme(Theme.of(context)).copyWith(
-      p: Theme.of(context).textTheme.bodyLarge?.copyWith(
-        height: 1.6,
-        fontSize: ChatAppearanceScope.of(context).fontSize,
-      ),
-      code: TextStyle(
-        fontFamily: ChatAppearanceScope.of(context).codeFamily,
-        fontSize: ChatAppearanceScope.of(context).codeSize,
-      ),
-    ),
+    styleSheet:
+        MarkdownStyleSheet.fromTheme(
+          Theme.of(context).copyWith(
+            textTheme: Theme.of(context).textTheme
+                .apply(bodyColor: textColor, displayColor: textColor),
+          ),
+        ).copyWith(
+          p: Theme.of(context).textTheme.bodyLarge?.copyWith(
+            color: textColor,
+            height: ChatAppearanceScope.of(context).messageLeading,
+            fontSize: fontSize ?? ChatAppearanceScope.of(context).fontSize,
+            letterSpacing: 0,
+          ),
+          blockSpacing: 14,
+          code: TextStyle(
+            fontFamily: ChatAppearanceScope.of(context).codeFamily,
+            fontSize: ChatAppearanceScope.of(context).codeSize,
+          ),
+        ),
   );
 }
 
@@ -106,96 +123,34 @@ class _MathBuilder extends MarkdownElementBuilder {
   );
 }
 
-class _CodeBuilder extends MarkdownElementBuilder {
-  @override
-  Widget? visitElementAfterWithContext(
-    BuildContext context,
-    md.Element element,
-    TextStyle? preferredStyle,
-    TextStyle? parentStyle,
-  ) {
-    final language = (element.attributes['class'] ?? '').replaceFirst(
-      'language-',
-      '',
-    );
-    if (!element.textContent.contains('\n') && language.isEmpty) return null;
-    if (language == 'mermaid') {
-      return OutlinedButton.icon(
-        icon: const Icon(Icons.account_tree_outlined),
-        label: Text(words(context, '查看 Mermaid 图', 'View Mermaid diagram')),
-        onPressed: () => Navigator.push(
-          context,
-          MaterialPageRoute<void>(
-            builder: (_) => Scaffold(
-              appBar: BridgeNavigationBar(title: const Text('Mermaid')),
-              body: IsolatedContentPreview(
-                content: element.textContent,
-                mermaid: true,
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-    return Container(
-      margin: const EdgeInsets.symmetric(vertical: 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Text(language),
-              const Spacer(),
-              IconButton(
-                icon: const Icon(Icons.copy, size: 16),
-                tooltip: words(context, '复制代码', 'Copy code'),
-                onPressed: () =>
-                    Clipboard.setData(ClipboardData(text: element.textContent)),
-              ),
-            ],
-          ),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: HighlightView(
-              element.textContent,
-              language: language.isEmpty ? 'plaintext' : language,
-              theme: Theme.of(context).brightness == Brightness.dark
-                  ? atomOneDarkTheme
-                  : githubTheme,
-              textStyle: TextStyle(
-                fontFamily: ChatAppearanceScope.of(context).codeFamily,
-                fontSize: ChatAppearanceScope.of(context).codeSize,
-                height: 1.5,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 Future<String> fullMessageText(
   SessionBusiness scope,
   ChatMessage message,
   String epoch,
 ) async {
-  if (!message.truncated || scope.session.provider != Provider.codex) {
+  final row = jsonObject(message.metadata);
+  final sync = row['bridgeSync'] == true;
+  if (!message.truncated || !sync && scope.session.provider != Provider.codex) {
     return [
       message.text,
       message.output,
     ].where((s) => s.isNotEmpty).join('\n\n');
   }
-  final row = jsonObject(message.metadata);
   if (row['fileSummary'] != null) return message.text;
   final buffer = StringBuffer();
   var offset = 0;
   for (;;) {
-    final data = await scope.read(SessionResource.messageDetail, {
-      'key': '$epoch.${row['key'] ?? message.id}',
-      'offset': offset,
-      'version': row['version'],
-    });
+    final data = await scope.read(
+      sync ? SessionResource.historySync : SessionResource.messageDetail,
+      {
+        if (sync) 'mode': 'body',
+        'key': sync
+            ? row['detailCursor'] ?? row['key'] ?? message.id
+            : '$epoch.${row['key'] ?? message.id}',
+        'offset': offset,
+        'version': row['version'],
+      },
+    );
     if (data['version'] != row['version'] ||
         data['offset'] != offset ||
         data['key'] != (row['key'] ?? message.id) ||
@@ -361,6 +316,126 @@ Future<void> messageAction(
     }
   } catch (e) {
     if (context.mounted) showFailure(context, e);
+  } finally {
+    scope.dispose();
+  }
+}
+
+Future<void> revertAntigravityMessage(
+  BuildContext context,
+  BridgeViewModel model,
+  ChatMessage message,
+) async {
+  final snapshot = model.snapshot;
+  final row = jsonObject(message.metadata);
+  final step = row['revertStepIndex'];
+  final anchor = row['revertMessageId'];
+  if (snapshot == null ||
+      snapshot.session.provider != Provider.antigravity ||
+      message.role != 'user' ||
+      step is! int ||
+      step < 0 ||
+      anchor is! String ||
+      anchor.isEmpty) {
+    return;
+  }
+  final scope = SessionBusiness(model, snapshot);
+  final selection = model.selectionGeneration;
+  bool current() =>
+      scope.current &&
+      model.selectionGeneration == selection &&
+      model.selected == snapshot.session &&
+      model.snapshot?.accountIdentity == snapshot.accountIdentity;
+  try {
+    var files = false;
+    final revertFiles = await showDialog<bool>(
+      context: context,
+      barrierColor: const Color(0x660c1626),
+      builder: (dialog) => StatefulBuilder(
+        builder: (context, setState) => BridgePicker(
+          title: words(context, '撤回到此消息', 'Revert to this message'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: Text(words(context, '取消', 'Cancel')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialog, files),
+              child: Text(words(context, '确认撤回', 'Confirm revert')),
+            ),
+          ],
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                words(
+                  context,
+                  '将撤销这条消息及之后的对话内容。默认保留文件；勾选文件回退后，由原客户端撤销对应工作区改动，Bridge 无法恢复。',
+                  'This removes this message and the following conversation. Files are kept by default. If selected, the original client also reverts subsequent workspace changes; Bridge cannot restore them.',
+                ),
+              ),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                value: files,
+                onChanged: (value) => setState(() => files = value == true),
+                title: Text(
+                  words(
+                    context,
+                    '同时回退这条消息之后的文件改动',
+                    'Also revert file changes after this message',
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (revertFiles == null ||
+        !current() ||
+        !model.fresh ||
+        model.busy ||
+        model.snapshot?.controlToken != snapshot.controlToken ||
+        model.pending.isNotEmpty) {
+      return;
+    }
+    var accepted = false;
+    await model.perform((target, id) async {
+      final result = await model.repository.sessionCommand(
+        target,
+        id,
+        SessionCommand.revert,
+        {
+          'stepIndex': step,
+          'messageId': anchor,
+          'conversationOnly': !revertFiles,
+        },
+      );
+      accepted = result.outcome.kind == OutcomeKind.accepted;
+      return result.outcome;
+    });
+    if (!accepted || !current() || !model.fresh) return;
+    if (!model.hasComposerDraft && message.text.trim().isNotEmpty) {
+      model.editDraft(message.text);
+      await model.flushDraft();
+    }
+    if (!current()) return;
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            words(
+              context,
+              '原客户端已接受撤回',
+              'Revert accepted by the original client',
+            ),
+          ),
+        ),
+      );
+    }
+  } catch (error) {
+    if (current() && context.mounted) showFailure(context, error);
   } finally {
     scope.dispose();
   }

@@ -23,6 +23,7 @@ extension BridgeConnection on BridgeViewModel {
               'unavailable',
             }.contains(state)) {
               interrupted = true;
+              _setHistoryOffline(true);
             }
             if (const {
               'login_required',
@@ -32,6 +33,8 @@ extension BridgeConnection on BridgeViewModel {
               'certificate',
             }.contains(state)) {
               auth = null;
+              _setHistoryOffline(false);
+              _discardChatArchive();
               unawaited(_stopWatch());
               error = 'Relay connection: $state';
               _connectionReadErrorRevision = _errorRevision;
@@ -71,7 +74,7 @@ extension BridgeConnection on BridgeViewModel {
           foreground &&
           currentSession == selected &&
           currentSession != null) {
-        await openSession(currentSession);
+        await refreshSessionHistory();
       }
     } catch (value) {
       if (generation == _connectionGeneration) {
@@ -146,6 +149,8 @@ extension BridgeConnection on BridgeViewModel {
         : null;
     fresh = false;
     auth = null;
+    _setHistoryOffline(false);
+    _discardChatArchive();
     loading = false;
     ++_connectionGeneration;
     ++_selectionGeneration;
@@ -172,6 +177,8 @@ extension BridgeConnection on BridgeViewModel {
       _returningHome = true;
       fresh = false;
       auth = null;
+      _setHistoryOffline(false);
+      _discardChatArchive();
       ++_connectionGeneration;
       ++_selectionGeneration;
       ++_listGeneration;

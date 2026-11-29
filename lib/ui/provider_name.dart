@@ -5,4 +5,5 @@ String providerName(Provider value) => switch (value) {
   Provider.claude => 'Claude',
   Provider.deepseek => 'DeepSeek',
   Provider.zcode => 'ZCode',
+  Provider.antigravity => 'Antigravity',
 };

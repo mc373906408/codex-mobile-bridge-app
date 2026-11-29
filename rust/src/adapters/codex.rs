@@ -98,24 +98,24 @@ fn parse_history(value: &Value) -> Result<HistoryPage> {
     })
 }
 
-pub async fn history(
+pub async fn snapshot(transport: &Transport, session: &SessionRef) -> Result<SessionSnapshot> {
+    snapshot_page(transport, session, None).await
+}
+
+pub(super) async fn snapshot_page(
     transport: &Transport,
     session: &SessionRef,
     before: Option<&str>,
-) -> Result<HistoryPage> {
+) -> Result<SessionSnapshot> {
     let (path, mut query) = super::route(session, "timeline");
     query.push(("limit", "40".into()));
     if let Some(before) = before {
         query.push(("before", before.into()));
     }
     let value = transport.get(&path, &query).await?;
-    parse_history(&value)
-}
-
-pub async fn snapshot(transport: &Transport, session: &SessionRef) -> Result<SessionSnapshot> {
-    let (path, mut query) = super::route(session, "timeline");
-    query.push(("limit", "40".into()));
-    let value = transport.get(&path, &query).await?;
+    if before.is_some() && !value.get("meta").is_some_and(Value::is_object) {
+        return Ok(super::history_snapshot(session, parse_history(&value)?));
+    }
     parse_snapshot(&value, session, &transport.identity())
 }
 
@@ -140,7 +140,11 @@ pub fn parse_snapshot(
     let access = &meta["access"];
     let capabilities = CapabilitySet {
         send: connected && access["canSend"] == true,
-        steer: connected && running && access["canSend"] == true,
+        steer: connected
+            && running
+            && access["canSend"] == true
+            && meta["capabilities"]["steer"] != false
+            && meta["capabilities"]["sendModes"]["steer"] != false,
         stop: connected && running && access["canInterrupt"] == true,
         approve: connected && access["canApprove"] == true,
         resume: access["canReconnect"] == true && !connected,

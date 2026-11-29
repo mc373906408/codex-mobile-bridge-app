@@ -8,6 +8,8 @@ App 打开权限时一律读取 `GET /api/sessions/:id/permissions`，而网关�
 
 ## Decision
 
+[Preview 4 手机交互对照](../feature/2026-11-25-bridge-mobile-interaction-parity.md)接管权限弹窗的外框、预设图标和文案，运行时能力读取、完全访问确认与写入回执规则继续适用。
+
 `session_permissions.dart` 以当前授权快照开启居中 regular 玻璃弹窗，普通 Codex 桌面直接提供网关支持的 `ask`、`auto-review`、`full-access` 三档，行为与 `web/shell/app.js` 一致。只有 `access.runtime == cli` 或 `linuxPermissionChecks == true` 才读取权限能力接口；这些选项必须明确 `available == true` 才允许选择，不支持的项保留原因。其他 provider 继续读取其原生 `mode/options`，通过 Rust 原有 `/access` 映射写入，不套用 Codex 三档。
 
 打开弹窗冻结完整会话、账号和 runtime，目录读取前刷新并核验身份；切换聊天、账号、连接或 runtime 后禁用旧面板。保存沿用 `SessionBusiness.write` 和 Rust 的即时身份检查、操作记录；Codex 请求携带 `expectedRuntime`，完全访问继续要求用户在产品中确认。点击当前已选项只关闭弹窗。保存开始后禁用重复提交和关闭，返回 `confirmed: false` 或写入异常时保留状态；刷新只重新读取，直到核验所选档位才显示成功，不自动重发权限修改。其他 provider 以返回 mode 或读后快照确认。

@@ -52,7 +52,7 @@ void main() {
     testWidgets('left swipe confirms only the selected connection in $locale', (
       tester,
     ) async {
-      final repository = FakeRepository();
+      final repository = _UnlinkFixture();
       final model = await showComputers(tester, repository, locale: locale);
       expect(
         find.text(
@@ -82,7 +82,7 @@ void main() {
       );
       expect(
         find.text(
-          locale == 'zh' ? '不会删除电脑上的网关或聊天。' : 'The gateway and conversations on your computer are not deleted.',
+          locale == 'zh' ? '清除本机保存的连接和登录状态，电脑上的聊天不受影响。' : 'Remove the saved connection and sign-in on this device. Chats on the computer are not affected.',
         ),
         findsOneWidget,
       );
@@ -93,6 +93,14 @@ void main() {
       expect(model.computers, [computerA, computerB]);
 
       await swipeCard(tester, computerA);
+      expect(
+        tester
+            .widget<CheckboxListTile>(
+              find.byKey(const Key('erase-offline-cache')),
+            )
+            .value,
+        isFalse,
+      );
       await tester.tap(confirmRemoval);
       await tester.pumpAndSettle();
       expect(cardFor(computerA), findsNothing);
@@ -101,13 +109,17 @@ void main() {
       expect(repository.savedComputers, [computerB]);
       expect(repository.connects, 0);
 
+      expect(repository.unlinks, [(computerA.id, false)]);
       await swipeCard(tester, computerB);
+      await tester.tap(find.byKey(const Key('erase-offline-cache')));
+      await tester.pump();
       await tester.tap(confirmRemoval);
       await tester.pumpAndSettle();
       expect(find.byType(Dismissible), findsNothing);
       expect(model.computers, isEmpty);
       expect(repository.savedComputers, isEmpty);
       expect(repository.removedComputerIds, [computerA.id, computerB.id]);
+      expect(repository.unlinks, [(computerA.id, false), (computerB.id, true)]);
       expect(find.byKey(const Key('add-local-computer')), findsOneWidget);
       expect(find.byKey(const Key('cloud-connection-option')), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -249,5 +261,17 @@ void main() {
         await closeComputers(tester, model);
       },
     );
+  }
+}
+
+class _UnlinkFixture extends FakeRepository {
+  final unlinks = <(String, bool)>[];
+  @override
+  Future<void> unlinkComputer(
+    Computer computer, {
+    bool eraseArchive = false,
+  }) async {
+    unlinks.add((computer.id, eraseArchive));
+    await removeComputer(computer);
   }
 }

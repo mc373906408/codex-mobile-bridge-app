@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/fake_repository.dart';
+import 'support/mobile_navigation.dart';
 
 void main() {
   for (final locale in ['zh', 'en']) {
@@ -27,10 +28,8 @@ void main() {
             BridgeApp(repository: repository, viewModel: model),
           );
           await tester.pumpAndSettle();
-          final home = find.byKey(const ValueKey('tab-computers'));
           if (returnHome) {
-            await tester.tap(home);
-            await tester.pumpAndSettle();
+            await selectDestination(tester, 'computers');
           }
           final add = find.byKey(const Key('add-local-computer'));
           final card = find.byKey(ValueKey('remove-computer-${computerA.id}'));

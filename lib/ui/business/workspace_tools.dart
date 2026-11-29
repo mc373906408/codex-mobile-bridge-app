@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 
 import '../../data/bridge_repository.dart';
-import '../design/bridge_theme.dart';
 import 'common.dart';
 import 'files_panel.dart';
 import 'git_panel.dart';
@@ -37,12 +36,12 @@ enum WorkspaceTool {
     terminal => words(
       context,
       '运行项目命令、构建与查看输出',
-      'Run project commands, builds and view output',
+      'Run commands, build and view output',
     ),
     sideChat => words(
       context,
       '新建或继续原生侧边聊天',
-      'Start or continue a native side chat',
+      'Create or continue a native side chat',
     ),
     subagents => words(
       context,
@@ -68,21 +67,40 @@ enum WorkspaceTool {
         (this != sideChat || capabilities['sideChat'] != false);
   }
 
-  Widget panel(SessionBusiness scope, {required bool active}) => switch (this) {
-    files => FilesPanel(scope: scope),
-    git => GitPanel(scope: scope),
-    terminal => TerminalPanel(scope: scope, active: active),
+  Widget panel(
+    SessionBusiness scope, {
+    Key? key,
+    required bool active,
+    void Function(String id, String title, Widget preview)? onPreview,
+    void Function(SessionRef target, String title)? onSideChat,
+    VoidCallback? onReferenceAdded,
+    ValueChanged<String>? onTerminalState,
+  }) => switch (this) {
+    files => FilesPanel(
+      scope: scope,
+      onPreview: onPreview,
+      onReferenceAdded: onReferenceAdded,
+    ),
+    git => GitPanel(key: key, scope: scope),
+    terminal => TerminalPanel(
+      scope: scope,
+      active: active,
+      onConnectionState: onTerminalState,
+    ),
     sideChat => TasksPanel(
       scope: scope,
       kind: WorkspaceTaskKind.sideChats,
       active: active,
+      onSideChat: onSideChat,
     ),
     subagents => TasksPanel(
+      key: key,
       scope: scope,
       kind: scope.session.provider == Provider.codex
           ? WorkspaceTaskKind.subagents
           : WorkspaceTaskKind.background,
       active: active,
+      onReferenceAdded: onReferenceAdded,
     ),
   };
 }
@@ -92,18 +110,24 @@ Future<WorkspaceTool?> chooseWorkspaceTool(
   SessionBusiness scope,
 ) => showDialog<WorkspaceTool>(
   context: context,
-  barrierColor: Colors.transparent,
+  barrierColor: const Color(0x660C1626),
   builder: (dialog) {
     final theme = Theme.of(dialog), colors = theme.colorScheme;
+    final size = MediaQuery.sizeOf(dialog);
+    final compact = size.width <= 720;
     return Dialog(
-      backgroundColor: Colors.transparent,
-      elevation: 0,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-      constraints: const BoxConstraints(maxWidth: 480),
-      child: BridgeGlass(
-        style: BridgeGlassStyle.regular,
-        radius: 22,
-        padding: const EdgeInsets.all(20),
+      backgroundColor: theme.scaffoldBackgroundColor,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 17, vertical: 16),
+      constraints: BoxConstraints(
+        maxWidth: 480,
+        maxHeight: size.height * (compact ? .9 : .85),
+      ),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(22),
+        side: BorderSide(color: colors.outlineVariant),
+      ),
+      child: Padding(
+        padding: EdgeInsets.all(compact ? 21 : 23),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -113,19 +137,27 @@ Future<WorkspaceTool?> chooseWorkspaceTool(
                 Expanded(
                   child: Text(
                     words(dialog, '新标签页', 'New tab'),
-                    style: theme.textTheme.titleLarge?.copyWith(
+                    style: const TextStyle(
+                      fontSize: 19,
                       fontWeight: FontWeight.w700,
+                      height: 1.16,
                     ),
                   ),
                 ),
-                IconButton.outlined(
+                IconButton(
                   tooltip: words(dialog, '关闭', 'Close'),
                   onPressed: () => Navigator.pop(dialog),
-                  icon: const Icon(Icons.close, size: 18),
+                  style: IconButton.styleFrom(
+                    fixedSize: const Size(24, 22),
+                    minimumSize: Size.zero,
+                    padding: EdgeInsets.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  icon: const Icon(Icons.close, size: 16),
                 ),
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 18),
             Flexible(
               child: SingleChildScrollView(
                 child: Column(
@@ -140,7 +172,11 @@ Future<WorkspaceTool?> chooseWorkspaceTool(
                             : null,
                         style: OutlinedButton.styleFrom(
                           minimumSize: const Size(0, 70),
-                          padding: const EdgeInsets.all(14),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 15,
+                            vertical: 12,
+                          ),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           alignment: Alignment.centerLeft,
                           foregroundColor: colors.onSurface,
                           backgroundColor: colors.surfaceContainerLow,
@@ -153,13 +189,14 @@ Future<WorkspaceTool?> chooseWorkspaceTool(
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.start,
-                          spacing: 5,
+                          spacing: 6,
                           children: [
                             Text(
                               tool.label(dialog),
                               style: const TextStyle(
                                 fontSize: 15,
                                 fontWeight: FontWeight.w700,
+                                height: 1.2,
                               ),
                             ),
                             Text(
@@ -168,10 +205,11 @@ Future<WorkspaceTool?> chooseWorkspaceTool(
                                   : words(
                                       dialog,
                                       '当前客户端尚未提供此能力',
-                                      'Unavailable in this client',
+                                      'This client does not provide this capability yet',
                                     ),
                               style: TextStyle(
                                 fontSize: 12,
+                                height: 1.25,
                                 color: colors.onSurfaceVariant,
                               ),
                             ),

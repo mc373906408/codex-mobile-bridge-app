@@ -16,6 +16,7 @@ class SessionListHeader extends StatelessWidget {
     required this.onInbox,
     required this.onCancelConnection,
     this.inboxUnreadCount,
+    this.menu,
   });
 
   final BridgeViewModel model;
@@ -23,6 +24,7 @@ class SessionListHeader extends StatelessWidget {
   final VoidCallback onInbox;
   final VoidCallback onCancelConnection;
   final int? inboxUnreadCount;
+  final Widget? menu;
   static const _referenceTextSize = 16.0;
   static const _inlineTextLimit = 20.0;
 
@@ -32,19 +34,78 @@ class SessionListHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Padding(
     key: const Key('session-list-header'),
-    padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+    padding: EdgeInsets.fromLTRB(16, menu == null ? 12 : 4, 16, 12),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _topBar(context),
-        const SizedBox(height: 12),
-        _search(context),
+        SizedBox(height: menu == null ? 12 : 8),
+        if (menu == null) _search(context) else _inlineFilters(context),
       ],
     ),
   );
 
   Widget _topBar(BuildContext context) {
     final picker = _providerPicker(context, _canInteract);
+    if (menu case final mobileMenu?) {
+      return SizedBox(
+        height: 48,
+        child: Row(
+          children: [
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth:
+                    MediaQuery.sizeOf(context).width *
+                    (MediaQuery.textScalerOf(context).scale(14) > 20
+                        ? .30
+                        : .38),
+              ),
+              child: picker,
+            ),
+            const SizedBox(width: 6),
+            if (model.presentation['showComputer'] != false)
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, bounds) => Row(
+                    spacing: 4,
+                    children: [
+                      if (bounds.maxWidth >= 24)
+                        const Icon(Icons.desktop_windows_outlined, size: 12),
+                      Flexible(
+                        child: Text(
+                          model.computer == null
+                              ? ''
+                              : model.computerName(model.computer!),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 10),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            else
+              const Spacer(),
+            TextButton.icon(
+              key: const Key('new-chat'),
+              onPressed: !_canInteract
+                  ? null
+                  : () => newChatDialog(context, model, strings),
+              icon: const Icon(Icons.add, size: 20),
+              label: Text(words(context, '新建', 'New'), maxLines: 1),
+              style: TextButton.styleFrom(
+                foregroundColor: Theme.of(context).colorScheme.primary,
+                padding: const EdgeInsets.symmetric(horizontal: 5),
+                textStyle: Theme.of(context).textTheme.labelLarge
+                    ?.copyWith(fontSize: 14),
+              ),
+            ),
+            mobileMenu,
+          ],
+        ),
+      );
+    }
     final actions = _actions(context);
     final largeText =
         MediaQuery.textScalerOf(context).scale(_referenceTextSize) >
@@ -62,6 +123,138 @@ class SessionListHeader extends StatelessWidget {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [picker, const SizedBox(width: 12), actions],
+    );
+  }
+
+  Widget _inlineFilters(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    Widget picker(
+      String label,
+      String value,
+      Map<String, String> options,
+      ValueChanged<String> onChange,
+    ) => PopupMenuButton<String>(
+      tooltip: label,
+      enabled: _canInteract,
+      onSelected: onChange,
+      itemBuilder: (_) => [
+        for (final option in options.entries)
+          CheckedPopupMenuItem(
+            value: option.key,
+            checked: option.key == value,
+            child: Text(option.value),
+          ),
+      ],
+      child: Container(
+        height: 36,
+        constraints: const BoxConstraints(maxWidth: 105),
+        padding: const EdgeInsets.symmetric(horizontal: 5),
+        decoration: BoxDecoration(
+          color: colors.surface,
+          border: Border.all(color: colors.outlineVariant),
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                options[value] ?? options.values.first,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12),
+              ),
+            ),
+            const Icon(Icons.unfold_more, size: 15),
+          ],
+        ),
+      ),
+    );
+    final search = TextFormField(
+      key: ValueKey((
+        'session-search',
+        model.computer?.id,
+        model.provider,
+        model.entry,
+      )),
+      initialValue: model.query,
+      enabled: model.authenticated,
+      onChanged: model.search,
+      style: const TextStyle(fontSize: 16),
+      decoration: InputDecoration(
+        hintText: words(context, '搜索', 'Search'),
+        hintStyle: const TextStyle(fontSize: 12),
+        isDense: true,
+        fillColor: colors.surface,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+      ),
+    );
+    final filters = Wrap(
+      spacing: 3,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        if (model.availableSources.isNotEmpty)
+          picker(words(context, '会话类型', 'Conversation type'), model.source, {
+            'all': words(context, '全部会话', 'All'),
+            for (final source in model.availableSources.where(
+              (source) => source != 'all',
+            ))
+              source: source,
+          }, (source) => model.filterSessions(source: source)),
+        picker(
+          words(context, '显示方式', 'Display'),
+          model.groupByProject ? 'project' : 'recent',
+          {
+            'recent': words(context, '最近交互', 'Recent'),
+            'project': words(context, '按项目', 'Project'),
+          },
+          (value) => model.filterSessions(groupByProject: value == 'project'),
+        ),
+        Semantics(
+          checked: model.archived,
+          child: InkWell(
+            onTap: _canInteract
+                ? () => model.filterSessions(archived: !model.archived)
+                : null,
+            child: SizedBox(
+              height: 36,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    model.archived
+                        ? Icons.check_box
+                        : Icons.check_box_outline_blank,
+                    size: 15,
+                    color: colors.onSurfaceVariant,
+                  ),
+                  Text(
+                    words(context, '已归档', 'Archived'),
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+    return LayoutBuilder(
+      builder: (context, bounds) =>
+          bounds.maxWidth < 326 ||
+              MediaQuery.textScalerOf(context).scale(12) > 15
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 4,
+              children: [search, filters],
+            )
+          : Row(
+              spacing: 4,
+              children: [
+                Expanded(child: search),
+                filters,
+              ],
+            ),
     );
   }
 
@@ -237,39 +430,48 @@ class SessionListHeader extends StatelessWidget {
 
   Widget _providerLabel(BuildContext context, bool enabled) {
     final theme = Theme.of(context);
-    return BridgeGlass(
-      style: BridgeGlassStyle.regular,
-      radius: 16,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
       child: ConstrainedBox(
         constraints: const BoxConstraints(minHeight: 24),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(
-              model.clients
-                          .where(
+            Image.asset(
+              'assets/client-icons/${model.provider.name}.png',
+              width: 18,
+              height: 18,
+              errorBuilder: (_, _, _) => const Icon(Icons.apps, size: 18),
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                model.clients
+                            .where(
+                              (c) =>
+                                  c.provider == model.provider &&
+                                  c.entry == model.entry,
+                            )
+                            .firstOrNull
+                            ?.name
+                            .isNotEmpty ==
+                        true
+                    ? model.clients
+                          .firstWhere(
                             (c) =>
                                 c.provider == model.provider &&
                                 c.entry == model.entry,
                           )
-                          .firstOrNull
-                          ?.name
-                          .isNotEmpty ==
-                      true
-                  ? model.clients
-                        .firstWhere(
-                          (c) =>
-                              c.provider == model.provider &&
-                              c.entry == model.entry,
-                        )
-                        .name
-                  : providerName(model.provider),
-              style: theme.textTheme.bodyMedium?.copyWith(
-                fontWeight: FontWeight.w600,
-                color: enabled
-                    ? theme.colorScheme.onSurface
-                    : theme.colorScheme.onSurfaceVariant,
+                          .name
+                    : providerName(model.provider),
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                  color: enabled
+                      ? theme.colorScheme.onSurface
+                      : theme.colorScheme.onSurfaceVariant,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
             ),
             const SizedBox(width: 6),

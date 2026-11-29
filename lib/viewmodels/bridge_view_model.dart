@@ -7,6 +7,9 @@ import '../data/bridge_repository.dart';
 import '../data/chat_attachment_cache.dart';
 import '../data/chat_attachment_preparation.dart';
 import '../data/chat_preview_cache.dart';
+import '../data/chat_quota.dart';
+import '../data/composer_preferences.dart';
+import '../data/conversation_sync.dart';
 import '../data/computer_names.dart';
 import '../data/session_activity.dart';
 import '../data/session_time.dart';
@@ -14,9 +17,15 @@ import '../data/session_time.dart';
 part 'bridge_connection.dart';
 part 'bridge_computers.dart';
 part 'bridge_session_list.dart';
+part 'bridge_session_pins.dart';
 part 'bridge_session_activity.dart';
 part 'bridge_model_catalog.dart';
+part 'bridge_chat_quota.dart';
+part 'bridge_offline_delivery.dart';
+part 'bridge_history_archive.dart';
+part 'bridge_chat_archive.dart';
 part 'bridge_session_detail.dart';
+part 'bridge_conversation_sync.dart';
 part 'bridge_session_writes.dart';
 part 'bridge_attachments.dart';
 part 'bridge_navigation.dart';
@@ -33,17 +42,57 @@ typedef _ListSnapshotScope = ({
   int preview,
   SessionRef session,
 });
+typedef _ApprovalScope = (SessionRef, String, String, String);
 
 class BridgeViewModel extends ChangeNotifier {
-  BridgeViewModel(this.repository, {this._photoEncoder = encodeChatPhoto});
+  BridgeViewModel(this.repository, {this._photoEncoder = encodeChatPhoto}) {
+    repository.archiveAccessChanges?.addListener(_localArchiveChanged);
+  }
+
+  void _localArchiveChanged() {
+    if (_disposed) return;
+    _discardChatArchive();
+    _discardChatPreviews();
+    _notify();
+  }
+
   final BridgeRepository repository;
+  _OfflineScope? _offlineVerified, _offlineProbed, _offlineRowsScope;
+  List<OfflineMessage> _offlineRows = const [];
+  int _offlineReadRevision = 0;
+  (int, Computer)? _offlineTarget, _offlineRunning, _offlineWakeAgain;
+  Timer? _offlineTimer;
+  bool storingOfflineMessage = false;
+  (int, Computer)? _archiveTarget, _archiveFlight;
+  Timer? _archiveTimer;
+  HistoryTransferProgress? _archiveProgress;
+  int _archivePanelReveal = 0;
+  ArchiveConditions? _archiveConditions;
+  String? _archiveWait, _meteredArchiveEpoch;
+  _ChatArchive? _chatArchive;
+  _ChatArchiveScope? _archiveProbe;
+  bool _historyOffline = false;
+  int _archiveProbeRevision = 0;
+  int? _historyRefreshSelection;
+  Object? _olderRead;
+  _ProcessScope? _processScope;
+  final _processes = <String, _ProcessGroup>{};
+  final _syncRanges = <String, (String, String)>{};
+  Object? _syncRangeRequest;
+  bool transcriptFollowing = true;
+  SessionSnapshot? _deferredConversation;
+  final _pinAccounts = <String, (int, String)>{};
+  final _pinFlights = <String>{};
   final ChatPhotoEncoder _photoEncoder;
   final _stagedAttachments =
       <_AttachmentDraftScope, List<LocalChatAttachment>>{};
   Future<void>? _photoPreparation;
   bool sendingChatAttachments = false;
+  bool sendingMessage = false;
+  bool stoppingMessage = false;
   LocalChatAttachment? uploadingChatAttachment;
   final _modelCatalogs = <String, _ModelCatalogEntry>{};
+  _AccountQuotaRead? _accountQuotaRead;
   final _attachmentImages = ChatAttachmentCache();
   final _chatPreviews = ChatPreviewCache();
   ChatPreview? _chatPreview;
@@ -54,6 +103,8 @@ class BridgeViewModel extends ChangeNotifier {
   int _unreadPrefetches = 0;
   bool _prefetching = false;
   final _listMessageTimes = <SessionRef, (String, DateTime)>{};
+  final _clientListTitles = <String, List<String>>{};
+  final _clientListPrefetchAt = <String, DateTime>{};
   (int, bool) _attachmentAccess = (0, false);
   int _attachmentScopeGeneration = 0;
 
@@ -79,11 +130,39 @@ class BridgeViewModel extends ChangeNotifier {
       : null;
   List<ChatMessage> messages = [];
   List<PendingOperation> pending = [];
+  final _approvalWrites = <_ApprovalScope>{};
+  final _approvalReceipts = <_ApprovalScope, OperationOutcome>{};
   List<PendingCreation> pendingCreations = [];
   final Set<String> readInbox = {};
   String theme = 'system';
   String locale = 'zh';
   Map<String, dynamic> presentation = {};
+  int get listPreviewGeneration => _chatPreviewGeneration;
+  String clientNavigationKey(ClientInfo client) =>
+      jsonEncode([client.provider.name, client.entry]);
+  bool clientNavigationPreference(String key, {bool fallback = true}) {
+    final computers = presentation['clientNavigation'];
+    final settings = computers is Map ? computers[computer?.id] : null;
+    final value = settings is Map ? settings[key] : null;
+    if (value is bool) return value;
+    if (key == 'dock') return presentation['hideClientDock'] != true;
+    return fallback;
+  }
+
+  void setClientNavigationPreference(String key, bool value) {
+    final id = computer?.id;
+    if (id == null) return;
+    final computers = presentation['clientNavigation'];
+    final settings = computers is Map ? computers[id] : null;
+    setPresentation('clientNavigation', {
+      if (computers is Map) ...Map<String, dynamic>.from(computers),
+      id: {
+        if (settings is Map) ...Map<String, dynamic>.from(settings),
+        key: value,
+      },
+    });
+  }
+
   bool get groupByProject => presentation['groupByProject'] == true;
   bool get notificationsEnabled =>
       presentation['notificationsEnabled'] != false;
@@ -109,29 +188,41 @@ class BridgeViewModel extends ChangeNotifier {
 
   String viewKey(SessionSnapshot value) =>
       jsonEncode([sessionKey(value.session), value.accountIdentity]);
-  void rememberView(String section, String key, Object value) {
+  void rememberView(
+    String section,
+    String key,
+    Object value, {
+    int maxEntries = 500,
+  }) {
     final entries = Map<String, dynamic>.from(
       presentation[section] as Map? ?? {},
     );
     entries.remove(key);
     entries[key] = value;
-    while (entries.length > 500) {
+    while (entries.length > maxEntries) {
       entries.remove(entries.keys.first);
     }
     presentation = {...presentation, section: entries};
     _savePreferences();
   }
 
-  Future<void> saveTerminalHandle(String key, Map<String, dynamic>? handle) {
+  Future<void> saveTerminalHandle(String key, Map<String, dynamic>? handle) =>
+      saveViewRecord('terminalHandles', key, handle);
+
+  Future<void> saveViewRecord(
+    String section,
+    String key,
+    Map<String, dynamic>? handle,
+  ) {
     final handles = Map<String, dynamic>.from(
-      presentation['terminalHandles'] as Map? ?? {},
+      presentation[section] as Map? ?? {},
     );
     if (handle == null) {
       handles.remove(key);
     } else {
       handles[key] = handle;
     }
-    presentation = {...presentation, 'terminalHandles': handles};
+    presentation = {...presentation, section: handles};
     final value = UiPreferences(
       theme: theme,
       locale: locale,
@@ -248,12 +339,15 @@ class BridgeViewModel extends ChangeNotifier {
   String? notice;
   List<String> availableSources = const [];
   String? _snapshotNotice;
+  (String, DateTime)? _contextReading;
+  (String, int, Map<String, dynamic>)? _notificationSettingsReading;
   Computer? _cloudRecoveryComputer;
   bool _recoveringCloud = false;
   bool loading = false;
   bool loadingHistory = false;
   bool busy = false;
   bool fresh = false;
+  int _composerStopRevision = 0;
   bool initialized = false;
   bool foreground = true;
   bool get steer => sendMode == 'steer';
@@ -308,6 +402,7 @@ class BridgeViewModel extends ChangeNotifier {
       }.contains(relayState);
   bool get showError =>
       error != null &&
+      !(isReadingOffline && _watchErrorRevision == _errorRevision) &&
       !(relayRecovering &&
           [
             _watchErrorRevision,
@@ -381,6 +476,8 @@ class BridgeViewModel extends ChangeNotifier {
     _chatPreview = null;
     _listSnapshotReads.clear();
     _listMessageTimes.clear();
+    _clientListTitles.clear();
+    _clientListPrefetchAt.clear();
   }
 
   void _resetAttachmentScope() {
@@ -416,30 +513,92 @@ class BridgeViewModel extends ChangeNotifier {
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
   String get sendMode => draftOptions['mode'] as String? ?? 'send';
-  bool get queueAvailable {
+  ComposerPreferences get composerPreferences {
+    final saved = presentation['composerPreferences'];
+    return ComposerPreferences.fromJson(
+      saved is Map ? saved[computer?.id] : null,
+    );
+  }
+
+  void setComposerPreferences(String computerId, ComposerPreferences value) {
+    if (computer?.id != computerId) return;
+    final saved = presentation['composerPreferences'];
+    setPresentation('composerPreferences', {
+      if (saved is Map) ...Map<String, dynamic>.from(saved),
+      computerId: value.toJson(),
+    });
+  }
+
+  String? get effectiveFollowUp => composerFollowUp(
+    composerPreferences.followUp,
+    queue: queueAvailable,
+    steer: steerAvailable,
+  );
+
+  String? get composerSendMode =>
+      snapshot?.running == true ? effectiveFollowUp : 'send';
+
+  bool get hasComposerDraft =>
+      composedText.trim().isNotEmpty ||
+      attachments.isNotEmpty ||
+      stagedAttachments.isNotEmpty ||
+      fileReferences.isNotEmpty;
+
+  bool get canStopComposer =>
+      foreground &&
+      authenticated &&
+      fresh &&
+      snapshot?.connected == true &&
+      snapshot?.running == true &&
+      snapshot?.capabilities.stop == true &&
+      !stoppingMessage &&
+      (!busy || sendingMessage) &&
+      !pending.any((operation) => operation.action == 'stop');
+
+  Map get _sendCapabilities {
     final data = jsonDecode(snapshot?.metadata ?? '{}') as Map;
     final state = data['session'] is Map ? data['session'] as Map : data;
     final caps = data['capabilities'] is Map
         ? data['capabilities'] as Map
         : state['capabilities'] as Map? ?? {};
-    return caps['queue'] != false;
+    return caps;
   }
 
-  bool get canSend =>
+  bool _sendModeAllowed(String mode) =>
+      (_sendCapabilities['sendModes'] as Map?)?[mode] != false;
+
+  // Codex's established protocol advertises access.canSend; desktop clients
+  // must explicitly advertise queue support. An explicit denial always wins.
+  bool get queueAvailable =>
+      snapshot?.capabilities.send == true &&
+      _sendModeAllowed('queue') &&
+      (selected?.provider == Provider.codex
+          ? _sendCapabilities['queue'] != false
+          : _sendCapabilities['queue'] == true);
+
+  bool get steerAvailable =>
+      snapshot?.capabilities.steer == true &&
+      _sendCapabilities['steer'] != false &&
+      _sendModeAllowed('steer');
+
+  bool get canSend => canSubmitMode(composerSendMode);
+
+  bool canSubmitMode(String? mode) =>
       foreground &&
       authenticated &&
       fresh &&
       draftEditable &&
       !_draftFailed &&
       !busy &&
+      !stoppingMessage &&
       snapshot?.capabilities.send == true &&
-      (!snapshot!.running ||
-          sendMode == 'steer' && snapshot!.capabilities.steer ||
-          sendMode == 'queue' && queueAvailable) &&
-      (composedText.trim().isNotEmpty ||
-          attachments.isNotEmpty ||
-          stagedAttachments.isNotEmpty ||
-          fileReferences.isNotEmpty) &&
+      mode != null &&
+      _sendModeAllowed(mode) &&
+      (snapshot!.running
+          ? mode == 'steer' && steerAvailable ||
+                mode == 'queue' && queueAvailable
+          : mode == 'send') &&
+      hasComposerDraft &&
       _attachmentCount <= 10 &&
       (stagedAttachments.isEmpty || snapshot!.capabilities.attachments) &&
       !pending.any(
@@ -450,6 +609,8 @@ class BridgeViewModel extends ChangeNotifier {
 
   void _notify() {
     if (_disposed) return;
+    _syncOfflineDeliveryLifecycle();
+    _syncArchiveLifecycle();
     final access = (_connectionGeneration, authenticated);
     if (_attachmentAccess != access) {
       _attachmentAccess = access;
@@ -475,10 +636,13 @@ class BridgeViewModel extends ChangeNotifier {
 
   @override
   void dispose() {
+    repository.archiveAccessChanges?.removeListener(_localArchiveChanged);
     unawaited(_connectionWatch?.cancel());
     _draftTimer?.cancel();
     _searchTimer?.cancel();
     _activityTimer?.cancel();
+    _offlineTimer?.cancel();
+    _archiveTimer?.cancel();
     unawaited(flushDraft());
     _disposed = true;
     clearAttachmentImages();

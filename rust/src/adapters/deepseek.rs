@@ -14,11 +14,3 @@ pub async fn snapshot(transport: &Transport, session: &SessionRef) -> Result<Ses
     let value = desktop::detail(transport, session, None).await?;
     desktop::parse_snapshot(&value, session, &transport.identity(), false)
 }
-
-pub async fn history(
-    transport: &Transport,
-    session: &SessionRef,
-    before: &str,
-) -> Result<HistoryPage> {
-    desktop::parse_history(&desktop::detail(transport, session, Some(before)).await?)
-}

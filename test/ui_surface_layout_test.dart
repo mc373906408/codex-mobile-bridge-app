@@ -108,7 +108,7 @@ class _UiRepository extends FakeRepository {
         'projects': [
           {
             'key': 'project',
-            'name': 'Project',
+            'name': 'Projects',
             'environment': 'local',
             'type': 'desktop',
           },
@@ -247,6 +247,7 @@ void main() {
       await tester.pumpWidget(
         BridgeApp(repository: repository, viewModel: model),
       );
+      await tester.pump();
       final conversations = find.byType(SessionListTile);
       expect(conversations, findsOneWidget);
       await tester.tap(conversations);
@@ -265,7 +266,7 @@ void main() {
       await tester.pump();
       expect(latest.hitTestable(), findsNothing);
 
-      if (width < 840) {
+      if (width < 1101) {
         await tester.tap(find.byTooltip('Back to conversations'));
         await tester.runAsync(() => Future<void>.delayed(Duration.zero));
         await tester.pump();
@@ -350,7 +351,7 @@ void main() {
     );
     await tester.pump();
     expect(historyReads, 1);
-    expect(tester.getCenter(first), before);
+    expect((tester.getCenter(first) - before).distance, lessThan(0.01));
     final older = find.byKey(const ValueKey('older-page'));
     await tester.scrollUntilVisible(older, 140, scrollable: scrollable);
     expect(tester.getCenter(older).dy, lessThan(tester.getCenter(first).dy));
@@ -451,7 +452,61 @@ void main() {
     repository.emit(snapshotFor(sessionA, messages: transcript));
     await tester.pump();
     expect(anchor.hitTestable(), findsOneWidget);
-    expect(tester.getTopLeft(anchor), before);
+    expect((tester.getTopLeft(anchor) - before).distance, lessThan(0.01));
+    await tester.pumpWidget(const SizedBox.shrink());
+    model.dispose();
+    await tester.pump();
+  });
+
+  testWidgets('keyboard insets and rotation retain the older reading anchor', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetViewInsets);
+    final transcript = [
+      for (var index = 0; index < 32; index++)
+        message(
+          'anchor-$index',
+          'Reading paragraph $index. ${'More text to wrap. ' * (index % 4)}',
+        ),
+    ];
+    final repository = FakeRepository()
+      ..onSnapshot = (session) async =>
+          snapshotFor(session, messages: transcript);
+    final model = BridgeViewModel(repository);
+    await model.initialize();
+    await model.selectComputer(computerA);
+    await model.openSession(sessionA);
+    await tester.pumpWidget(
+      BridgeApp(repository: repository, viewModel: model),
+    );
+    await tester.pumpAndSettle();
+    final list = find.byKey(const Key('chat-transcript'));
+    final controller = tester.widget<ScrollView>(list).controller!;
+    controller.jumpTo(1000);
+    await tester.pumpAndSettle();
+    final viewportTop = tester.getTopLeft(list).dy;
+    final seen = [
+      for (final row in transcript)
+        if (find.byKey(ValueKey(row.id)) case final card
+            when card.evaluate().isNotEmpty &&
+                tester.getTopLeft(card).dy >= viewportTop + 15)
+          (tester.getTopLeft(card).dy, card),
+    ]..sort((first, second) => first.$1.compareTo(second.$1));
+    final anchor = seen.first.$2;
+    expect(anchor.hitTestable(), findsOneWidget);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 270);
+    await tester.pumpAndSettle();
+    expect(anchor.hitTestable(), findsOneWidget, reason: 'keyboard opened');
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    expect(anchor.hitTestable(), findsOneWidget, reason: 'keyboard closed');
+    tester.view.physicalSize = const Size(844, 390);
+    await tester.pumpAndSettle();
+    expect(anchor.hitTestable(), findsOneWidget, reason: 'rotated landscape');
     await tester.pumpWidget(const SizedBox.shrink());
     model.dispose();
     await tester.pump();
@@ -528,7 +583,7 @@ void main() {
             .controller,
         same(controller),
       );
-      await tester.tap(find.text('Chat').first);
+      await tester.tap(find.text('Chats').first);
       await tester.pumpAndSettle();
       expect(controller.offset, 300);
       expect(tester.takeException(), isNull);

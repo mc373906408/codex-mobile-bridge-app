@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use flutter_rust_bridge::frb;
 
+use super::history_archive::*;
 use super::types::*;
 use super::workbench::*;
 use crate::frb_generated::StreamSink;
@@ -35,6 +36,81 @@ impl LocalDatabase {
         Ok(self.store.remove_computer(&id)?)
     }
 
+    pub async fn unlink_computer(&self, id: String, erase_archive: bool) -> anyhow::Result<()> {
+        Ok(self.store.unlink_computer(&id, erase_archive)?)
+    }
+
+    pub async fn archive_accounts(
+        &self,
+        include_partial: bool,
+    ) -> anyhow::Result<Vec<LocalArchiveAccount>> {
+        match self.store.existing_archive()? {
+            Some(archive) => Ok(archive.accounts(include_partial)?),
+            None => Ok(vec![]),
+        }
+    }
+
+    pub async fn open_archive_reader(
+        &self,
+        account: LocalArchiveAccount,
+        device_authenticated: bool,
+    ) -> anyhow::Result<LocalArchiveReader> {
+        let archive = self
+            .store
+            .existing_archive()?
+            .ok_or(crate::error::BridgeError::Unauthenticated)?;
+        let account = archive.check_account(&account, device_authenticated)?;
+        Ok(LocalArchiveReader {
+            archive,
+            account,
+            authenticated: device_authenticated,
+            closed: false.into(),
+        })
+    }
+
+    pub async fn clear_retained_archive(
+        &self,
+        account: LocalArchiveAccount,
+        start: i64,
+        end: i64,
+    ) -> anyhow::Result<HistoryCleanup> {
+        let archive = self
+            .store
+            .existing_archive()?
+            .ok_or(crate::error::BridgeError::Unauthenticated)?;
+        Ok(archive.clear_account(&account, start, end)?)
+    }
+
+    pub async fn retained_question_times(
+        &self,
+        account: LocalArchiveAccount,
+    ) -> anyhow::Result<Vec<i64>> {
+        let archive = self
+            .store
+            .existing_archive()?
+            .ok_or(crate::error::BridgeError::Unauthenticated)?;
+        Ok(archive.question_times(&account)?)
+    }
+
+    pub async fn clear_retained_dates(
+        &self,
+        account: LocalArchiveAccount,
+        ranges: Vec<ArchiveDateRange>,
+    ) -> anyhow::Result<HistoryCleanup> {
+        let archive = self
+            .store
+            .existing_archive()?
+            .ok_or(crate::error::BridgeError::Unauthenticated)?;
+        Ok(archive.clear_ranges(&account.scope, &ranges, Some(&account))?)
+    }
+
+    pub async fn suspend_archive(&self, computer: String, status: String) -> anyhow::Result<()> {
+        if let Some(archive) = self.store.existing_archive()? {
+            archive.set_account_status(&computer, None, &status)?;
+        }
+        Ok(())
+    }
+
     pub async fn draft(&self, session: SessionRef, account: String) -> anyhow::Result<Draft> {
         Ok(self.store.draft(&Store::scope(&session, &account)?)?)
     }
@@ -48,6 +124,43 @@ impl LocalDatabase {
         Ok(self
             .store
             .save_draft(&Store::scope(&session, &account)?, &draft)?)
+    }
+
+    pub async fn offline_messages(
+        &self,
+        session: SessionRef,
+        account: String,
+    ) -> anyhow::Result<Vec<OfflineMessage>> {
+        security::validate_session(&session, &session.computer_id)?;
+        Ok(self
+            .store
+            .offline_entries(&Store::scope(&session, &account)?)?)
+    }
+
+    pub async fn enqueue_offline(
+        &self,
+        session: SessionRef,
+        account: String,
+        draft: Draft,
+        locale: String,
+    ) -> anyhow::Result<u32> {
+        security::validate_session(&session, &session.computer_id)?;
+        Ok(self
+            .store
+            .offline_enqueue(&Store::scope(&session, &account)?, &draft, &locale)?)
+    }
+
+    pub async fn change_offline(
+        &self,
+        session: SessionRef,
+        account: String,
+        id: String,
+        text: Option<String>,
+    ) -> anyhow::Result<()> {
+        security::validate_session(&session, &session.computer_id)?;
+        Ok(self
+            .store
+            .offline_change(&Store::scope(&session, &account)?, &id, text.as_deref())?)
     }
 
     pub async fn pending(
@@ -151,6 +264,7 @@ impl BridgeClient {
         Ok(self.engine.transport.relay()?.transport_status())
     }
     pub async fn replace_cloud_credentials(&self, credentials: String) -> anyhow::Result<()> {
+        self.engine.cancel_offline_delivery();
         Ok(self
             .engine
             .transport
@@ -168,9 +282,19 @@ impl BridgeClient {
         let mut status = relay.connection_status();
         loop {
             let state = status.borrow_and_update().clone();
+            let suspended = if crate::engine::history_archive::archive_access_denied(&state) {
+                self.engine.suspend_archive(if state == "access_denied" {
+                    "revoked"
+                } else {
+                    "unknownRejected"
+                })
+            } else {
+                Ok(())
+            };
             if sink.add(state.clone()).is_err() {
                 return Ok(());
             }
+            suspended?;
             if state == "paused" {
                 return Ok(());
             }
@@ -216,10 +340,13 @@ impl BridgeClient {
     }
     pub async fn logout(&self) -> anyhow::Result<()> {
         self.engine.pause();
+        let suspended = self.engine.suspend_archive("loggedOut");
         if let Ok(relay) = self.engine.transport.relay() {
             relay.revoke().await;
         }
-        Ok(self.engine.transport.logout().await?)
+        let result = self.engine.transport.logout().await;
+        suspended?;
+        Ok(result?)
     }
     pub async fn clients(&self) -> anyhow::Result<Vec<ClientInfo>> {
         Ok(self.engine.clients().await?)
@@ -336,11 +463,214 @@ impl BridgeClient {
     ) -> anyhow::Result<DownloadChunk> {
         Ok(self
             .engine
-            .download_chunk(&session, &account, &path, archive, offset, &etag)
+            .download_chunk(
+                &session,
+                &account,
+                (&path, false, false),
+                archive,
+                offset,
+                &etag,
+            )
+            .await?)
+    }
+    pub async fn download_host_chunk(
+        &self,
+        session: SessionRef,
+        account: String,
+        path: String,
+        archive: bool,
+        offset: i64,
+        etag: String,
+    ) -> anyhow::Result<DownloadChunk> {
+        Ok(self
+            .engine
+            .download_chunk(
+                &session,
+                &account,
+                (&path, true, false),
+                archive,
+                offset,
+                &etag,
+            )
+            .await?)
+    }
+    pub async fn preview_file_chunk(
+        &self,
+        session: SessionRef,
+        account: String,
+        path: String,
+        host_scope: bool,
+        offset: i64,
+        etag: String,
+    ) -> anyhow::Result<DownloadChunk> {
+        Ok(self
+            .engine
+            .download_chunk(
+                &session,
+                &account,
+                (&path, host_scope, true),
+                false,
+                offset,
+                &etag,
+            )
             .await?)
     }
     pub async fn snapshot(&self, session: SessionRef) -> anyhow::Result<SessionSnapshot> {
-        Ok(self.engine.snapshot(&session).await?)
+        Ok(self.engine.view_snapshot(&session).await?)
+    }
+
+    pub async fn cached_chat_preview(
+        &self,
+        session: SessionRef,
+        account: String,
+    ) -> anyhow::Result<Option<CachedChatPreview>> {
+        Ok(self.engine.cached_chat_preview(session, account).await?)
+    }
+    pub async fn verify_offline_delivery(
+        &self,
+        session: SessionRef,
+        account: String,
+    ) -> anyhow::Result<bool> {
+        Ok(self
+            .engine
+            .verify_offline_delivery(&session, &account)
+            .await?)
+    }
+    pub async fn flush_offline_delivery(&self) -> anyhow::Result<bool> {
+        Ok(self.engine.flush_offline_delivery().await?)
+    }
+    pub async fn cancel_offline_delivery(&self) {
+        self.engine.cancel_offline_delivery();
+    }
+
+    pub async fn history_catalog(&self, cursor: String) -> anyhow::Result<Option<String>> {
+        Ok(self.engine.history_catalog(&cursor).await?)
+    }
+
+    pub async fn history_transfer_usage(&self) -> anyhow::Result<String> {
+        Ok(self.engine.history_transfer_usage().await?)
+    }
+
+    pub async fn prepare_history(
+        &self,
+        ids: Vec<String>,
+        priority: Option<String>,
+        read_target: Option<ArchiveReadTarget>,
+    ) -> anyhow::Result<HistoryTransferProgress> {
+        Ok(self
+            .engine
+            .prepare_history(ids, priority, read_target)
+            .await?)
+    }
+
+    pub async fn history_progress(&self) -> anyhow::Result<Option<HistoryTransferProgress>> {
+        Ok(self.engine.history_progress()?)
+    }
+
+    pub async fn control_history(&self, control: HistoryTransferControl) -> anyhow::Result<()> {
+        Ok(self.engine.control_history(control)?)
+    }
+
+    pub async fn advance_history(
+        &self,
+        free_bytes: Option<i64>,
+    ) -> anyhow::Result<Option<HistoryTransferProgress>> {
+        Ok(self.engine.advance_history(free_bytes).await?)
+    }
+
+    pub async fn offline_inspections(
+        &self,
+        session: SessionRef,
+        account: String,
+    ) -> anyhow::Result<String> {
+        security::validate_session(&session, &self.engine.computer.id)?;
+        match self.engine.offline_archive()? {
+            Some((archive, scope)) => Ok(archive.inspections(
+                &scope,
+                &session,
+                if account.is_empty() {
+                    None
+                } else {
+                    Some(&account)
+                },
+            )?),
+            None => Ok("{}".into()),
+        }
+    }
+
+    pub async fn offline_chats(&self) -> anyhow::Result<Vec<ArchivedChat>> {
+        match self.engine.offline_archive()? {
+            Some((archive, scope)) => Ok(archive.chats(&scope)?),
+            None => Ok(vec![]),
+        }
+    }
+
+    pub async fn verify_archive_read(
+        &self,
+        session: SessionRef,
+        account: String,
+    ) -> anyhow::Result<Option<ArchiveReadAccess>> {
+        Ok(self.engine.verify_archive_read(&session, &account).await?)
+    }
+
+    pub async fn archived_history_before(
+        &self,
+        session: SessionRef,
+        access: ArchiveReadAccess,
+        key: String,
+        version: String,
+    ) -> anyhow::Result<Option<HistoryPage>> {
+        Ok(self
+            .engine
+            .archived_history_before(&session, &access, &key, &version)?)
+    }
+
+    pub async fn offline_history(
+        &self,
+        session: SessionRef,
+        offset: u32,
+    ) -> anyhow::Result<HistoryPage> {
+        security::validate_session(&session, &self.engine.computer.id)?;
+        let (archive, scope) = self
+            .engine
+            .offline_archive()?
+            .ok_or(crate::error::BridgeError::Unauthenticated)?;
+        Ok(archive.history(&scope, &session, offset)?)
+    }
+
+    pub async fn offline_attachment(
+        &self,
+        session: SessionRef,
+        version: String,
+        offset: i64,
+        access: Option<ArchiveReadAccess>,
+        record_key: Option<String>,
+    ) -> anyhow::Result<DownloadChunk> {
+        security::validate_session(&session, &self.engine.computer.id)?;
+        let (archive, scope) = self
+            .engine
+            .offline_archive()?
+            .ok_or(crate::error::BridgeError::Unauthenticated)?;
+        Ok(archive.attachment(
+            &scope,
+            &session,
+            &version,
+            offset,
+            access.as_ref(),
+            record_key.as_deref(),
+        )?)
+    }
+
+    pub async fn clear_offline_history(
+        &self,
+        start: i64,
+        end: i64,
+    ) -> anyhow::Result<HistoryCleanup> {
+        let (archive, scope) = self
+            .engine
+            .offline_archive()?
+            .ok_or(crate::error::BridgeError::Unauthenticated)?;
+        Ok(archive.clear(&scope, start, end)?)
     }
     pub async fn upload_workspace(
         &self,
@@ -349,10 +679,11 @@ impl BridgeClient {
         id: String,
         path: String,
         bytes: Vec<u8>,
+        host_scope: bool,
     ) -> anyhow::Result<BusinessReply> {
         Ok(self
             .engine
-            .upload_workspace(&session, &account, &id, &path, bytes)
+            .upload_workspace(&session, &account, &id, (&path, host_scope), bytes)
             .await?)
     }
     pub async fn history(
@@ -360,8 +691,7 @@ impl BridgeClient {
         session: SessionRef,
         before: String,
     ) -> anyhow::Result<HistoryPage> {
-        security::validate_session(&session, &self.engine.computer.id)?;
-        Ok(adapters::history(&self.engine.transport, &session, &before).await?)
+        Ok(self.engine.view_history(&session, &before).await?)
     }
 
     pub async fn send(

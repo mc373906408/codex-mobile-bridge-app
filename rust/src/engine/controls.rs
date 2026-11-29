@@ -14,9 +14,16 @@ impl Engine {
     ) -> Result<OperationOutcome> {
         let _guard = self.writes.lock().await;
         let current = self.preflight(session, token).await?;
+        let metadata: Value = serde_json::from_str(&current.metadata)?;
+        let caps = if metadata["capabilities"].is_object() {
+            &metadata["capabilities"]
+        } else {
+            &metadata["session"]["capabilities"]
+        };
         if !current.capabilities.send
             || steer && !current.capabilities.steer
             || current.running && !steer
+            || caps["sendModes"][if steer { "steer" } else { "send" }] == false
         {
             return Err(BridgeError::Invalid(
                 "This session cannot use the selected send mode".into(),
@@ -45,7 +52,9 @@ impl Engine {
         token: &str,
         id: &str,
     ) -> Result<OperationOutcome> {
-        let _guard = self.writes.lock().await;
+        // A verified interrupt must not wait for an unrelated send/upload receipt.
+        // Stops still serialize and retain preflight plus the durable operation fence.
+        let _guard = self.stops.lock().await;
         let current = self.preflight(session, token).await?;
         if !current.capabilities.stop {
             return Err(BridgeError::Invalid(

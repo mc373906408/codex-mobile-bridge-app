@@ -1,3 +1,5 @@
+import 'support/mobile_navigation.dart';
+
 import 'dart:async';
 import 'dart:convert';
 
@@ -166,13 +168,13 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('A quieter workspace'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('tab-settings')));
+    await selectDestination(tester, 'settings');
     await tester.pumpAndSettle();
     repository.updates = [activity(status: 'idle', result: 'completed')];
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
     expect(model.sessionActivity(sessionA), SessionActivityKind.completed);
-    await tester.tap(find.byKey(const ValueKey('tab-chats')));
+    await selectDestination(tester, 'chats');
     await tester.pumpAndSettle();
     expect(model.sessionActivity(sessionA), isNull);
     await tester.pumpWidget(const SizedBox.shrink());

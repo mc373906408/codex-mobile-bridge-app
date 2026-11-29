@@ -6,6 +6,7 @@
 import 'api/client.dart';
 import 'api/cloud.dart';
 import 'api/cloud_types.dart';
+import 'api/history_archive.dart';
 import 'api/types.dart';
 import 'api/workbench.dart';
 
@@ -34,6 +35,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCloudDiscoveryClientPtr;
 
   CrossPlatformFinalizerArg
+  get rust_arc_decrement_strong_count_LocalArchiveReaderPtr => wire
+      ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLocalArchiveReaderPtr;
+
+  CrossPlatformFinalizerArg
   get rust_arc_decrement_strong_count_LocalDatabasePtr => wire
       ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLocalDatabasePtr;
 
@@ -49,6 +54,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   CloudDiscoveryClient
   dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCloudDiscoveryClient(
+    dynamic raw,
+  );
+
+  @protected
+  LocalArchiveReader
+  dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLocalArchiveReader(
     dynamic raw,
   );
 
@@ -71,6 +82,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  LocalArchiveReader
+  dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLocalArchiveReader(
+    dynamic raw,
+  );
+
+  @protected
   LocalDatabase
   dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLocalDatabase(
     dynamic raw,
@@ -85,6 +102,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   CloudDiscoveryClient
   dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCloudDiscoveryClient(
+    dynamic raw,
+  );
+
+  @protected
+  LocalArchiveReader
+  dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLocalArchiveReader(
     dynamic raw,
   );
 
@@ -115,6 +138,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ApprovalRequest dco_decode_approval_request(dynamic raw);
 
   @protected
+  ArchiveDateRange dco_decode_archive_date_range(dynamic raw);
+
+  @protected
+  ArchiveReadAccess dco_decode_archive_read_access(dynamic raw);
+
+  @protected
+  ArchiveReadTarget dco_decode_archive_read_target(dynamic raw);
+
+  @protected
+  ArchivedChat dco_decode_archived_chat(dynamic raw);
+
+  @protected
   Attachment dco_decode_attachment(dynamic raw);
 
   @protected
@@ -127,10 +162,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool dco_decode_bool(dynamic raw);
 
   @protected
+  ArchiveReadAccess dco_decode_box_autoadd_archive_read_access(dynamic raw);
+
+  @protected
+  ArchiveReadTarget dco_decode_box_autoadd_archive_read_target(dynamic raw);
+
+  @protected
   Attachment dco_decode_box_autoadd_attachment(dynamic raw);
 
   @protected
   bool dco_decode_box_autoadd_bool(dynamic raw);
+
+  @protected
+  CachedChatPreview dco_decode_box_autoadd_cached_chat_preview(dynamic raw);
 
   @protected
   CloudDiscoveredDevice dco_decode_box_autoadd_cloud_discovered_device(
@@ -147,7 +191,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Draft dco_decode_box_autoadd_draft(dynamic raw);
 
   @protected
+  HistoryPage dco_decode_box_autoadd_history_page(dynamic raw);
+
+  @protected
+  HistoryTransferProgress dco_decode_box_autoadd_history_transfer_progress(
+    dynamic raw,
+  );
+
+  @protected
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
+
+  @protected
+  LocalArchiveAccount dco_decode_box_autoadd_local_archive_account(dynamic raw);
 
   @protected
   ProjectOption dco_decode_box_autoadd_project_option(dynamic raw);
@@ -169,6 +224,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BusinessReply dco_decode_business_reply(dynamic raw);
+
+  @protected
+  CachedChatPreview dco_decode_cached_chat_preview(dynamic raw);
 
   @protected
   CapabilitySet dco_decode_capability_set(dynamic raw);
@@ -234,7 +292,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   GatewayState dco_decode_gateway_state(dynamic raw);
 
   @protected
+  HistoryCleanup dco_decode_history_cleanup(dynamic raw);
+
+  @protected
   HistoryPage dco_decode_history_page(dynamic raw);
+
+  @protected
+  HistoryTransferControl dco_decode_history_transfer_control(dynamic raw);
+
+  @protected
+  HistoryTransferProgress dco_decode_history_transfer_progress(dynamic raw);
 
   @protected
   int dco_decode_i_32(dynamic raw);
@@ -253,6 +320,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ApprovalRequest> dco_decode_list_approval_request(dynamic raw);
+
+  @protected
+  List<ArchiveDateRange> dco_decode_list_archive_date_range(dynamic raw);
+
+  @protected
+  List<ArchivedChat> dco_decode_list_archived_chat(dynamic raw);
 
   @protected
   List<Attachment> dco_decode_list_attachment(dynamic raw);
@@ -278,16 +351,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<InboxEntry> dco_decode_list_inbox_entry(dynamic raw);
 
   @protected
+  List<LocalArchiveAccount> dco_decode_list_local_archive_account(dynamic raw);
+
+  @protected
   List<ModelOption> dco_decode_list_model_option(dynamic raw);
 
   @protected
   List<NotificationEvent> dco_decode_list_notification_event(dynamic raw);
 
   @protected
+  List<OfflineMessage> dco_decode_list_offline_message(dynamic raw);
+
+  @protected
   List<PendingCreation> dco_decode_list_pending_creation(dynamic raw);
 
   @protected
   List<PendingOperation> dco_decode_list_pending_operation(dynamic raw);
+
+  @protected
+  Int64List dco_decode_list_prim_i_64_strict(dynamic raw);
 
   @protected
   List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
@@ -308,6 +390,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<SessionSummary> dco_decode_list_session_summary(dynamic raw);
 
   @protected
+  LocalArchiveAccount dco_decode_local_archive_account(dynamic raw);
+
+  @protected
   ModelOption dco_decode_model_option(dynamic raw);
 
   @protected
@@ -320,13 +405,39 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   NotificationFeed dco_decode_notification_feed(dynamic raw);
 
   @protected
+  OfflineMessage dco_decode_offline_message(dynamic raw);
+
+  @protected
   OperationOutcome dco_decode_operation_outcome(dynamic raw);
 
   @protected
   String? dco_decode_opt_String(dynamic raw);
 
   @protected
+  ArchiveReadAccess? dco_decode_opt_box_autoadd_archive_read_access(
+    dynamic raw,
+  );
+
+  @protected
+  ArchiveReadTarget? dco_decode_opt_box_autoadd_archive_read_target(
+    dynamic raw,
+  );
+
+  @protected
   bool? dco_decode_opt_box_autoadd_bool(dynamic raw);
+
+  @protected
+  CachedChatPreview? dco_decode_opt_box_autoadd_cached_chat_preview(
+    dynamic raw,
+  );
+
+  @protected
+  HistoryPage? dco_decode_opt_box_autoadd_history_page(dynamic raw);
+
+  @protected
+  HistoryTransferProgress? dco_decode_opt_box_autoadd_history_transfer_progress(
+    dynamic raw,
+  );
 
   @protected
   PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
@@ -428,6 +539,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  LocalArchiveReader
+  sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLocalArchiveReader(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   LocalDatabase
   sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLocalDatabase(
     SseDeserializer deserializer,
@@ -446,6 +563,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  LocalArchiveReader
+  sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLocalArchiveReader(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   LocalDatabase
   sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLocalDatabase(
     SseDeserializer deserializer,
@@ -460,6 +583,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   CloudDiscoveryClient
   sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCloudDiscoveryClient(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  LocalArchiveReader
+  sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLocalArchiveReader(
     SseDeserializer deserializer,
   );
 
@@ -492,6 +621,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ApprovalRequest sse_decode_approval_request(SseDeserializer deserializer);
 
   @protected
+  ArchiveDateRange sse_decode_archive_date_range(SseDeserializer deserializer);
+
+  @protected
+  ArchiveReadAccess sse_decode_archive_read_access(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ArchiveReadTarget sse_decode_archive_read_target(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ArchivedChat sse_decode_archived_chat(SseDeserializer deserializer);
+
+  @protected
   Attachment sse_decode_attachment(SseDeserializer deserializer);
 
   @protected
@@ -506,10 +651,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
+  ArchiveReadAccess sse_decode_box_autoadd_archive_read_access(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ArchiveReadTarget sse_decode_box_autoadd_archive_read_target(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   Attachment sse_decode_box_autoadd_attachment(SseDeserializer deserializer);
 
   @protected
   bool sse_decode_box_autoadd_bool(SseDeserializer deserializer);
+
+  @protected
+  CachedChatPreview sse_decode_box_autoadd_cached_chat_preview(
+    SseDeserializer deserializer,
+  );
 
   @protected
   CloudDiscoveredDevice sse_decode_box_autoadd_cloud_discovered_device(
@@ -528,7 +688,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Draft sse_decode_box_autoadd_draft(SseDeserializer deserializer);
 
   @protected
+  HistoryPage sse_decode_box_autoadd_history_page(SseDeserializer deserializer);
+
+  @protected
+  HistoryTransferProgress sse_decode_box_autoadd_history_transfer_progress(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
+
+  @protected
+  LocalArchiveAccount sse_decode_box_autoadd_local_archive_account(
+    SseDeserializer deserializer,
+  );
 
   @protected
   ProjectOption sse_decode_box_autoadd_project_option(
@@ -558,6 +731,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BusinessReply sse_decode_business_reply(SseDeserializer deserializer);
+
+  @protected
+  CachedChatPreview sse_decode_cached_chat_preview(
+    SseDeserializer deserializer,
+  );
 
   @protected
   CapabilitySet sse_decode_capability_set(SseDeserializer deserializer);
@@ -629,7 +807,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   GatewayState sse_decode_gateway_state(SseDeserializer deserializer);
 
   @protected
+  HistoryCleanup sse_decode_history_cleanup(SseDeserializer deserializer);
+
+  @protected
   HistoryPage sse_decode_history_page(SseDeserializer deserializer);
+
+  @protected
+  HistoryTransferControl sse_decode_history_transfer_control(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  HistoryTransferProgress sse_decode_history_transfer_progress(
+    SseDeserializer deserializer,
+  );
 
   @protected
   int sse_decode_i_32(SseDeserializer deserializer);
@@ -650,6 +841,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ApprovalRequest> sse_decode_list_approval_request(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<ArchiveDateRange> sse_decode_list_archive_date_range(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<ArchivedChat> sse_decode_list_archived_chat(
     SseDeserializer deserializer,
   );
 
@@ -679,10 +880,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<InboxEntry> sse_decode_list_inbox_entry(SseDeserializer deserializer);
 
   @protected
+  List<LocalArchiveAccount> sse_decode_list_local_archive_account(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<ModelOption> sse_decode_list_model_option(SseDeserializer deserializer);
 
   @protected
   List<NotificationEvent> sse_decode_list_notification_event(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<OfflineMessage> sse_decode_list_offline_message(
     SseDeserializer deserializer,
   );
 
@@ -695,6 +906,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<PendingOperation> sse_decode_list_pending_operation(
     SseDeserializer deserializer,
   );
+
+  @protected
+  Int64List sse_decode_list_prim_i_64_strict(SseDeserializer deserializer);
 
   @protected
   List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer);
@@ -723,6 +937,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  LocalArchiveAccount sse_decode_local_archive_account(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ModelOption sse_decode_model_option(SseDeserializer deserializer);
 
   @protected
@@ -735,13 +954,41 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   NotificationFeed sse_decode_notification_feed(SseDeserializer deserializer);
 
   @protected
+  OfflineMessage sse_decode_offline_message(SseDeserializer deserializer);
+
+  @protected
   OperationOutcome sse_decode_operation_outcome(SseDeserializer deserializer);
 
   @protected
   String? sse_decode_opt_String(SseDeserializer deserializer);
 
   @protected
+  ArchiveReadAccess? sse_decode_opt_box_autoadd_archive_read_access(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ArchiveReadTarget? sse_decode_opt_box_autoadd_archive_read_target(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   bool? sse_decode_opt_box_autoadd_bool(SseDeserializer deserializer);
+
+  @protected
+  CachedChatPreview? sse_decode_opt_box_autoadd_cached_chat_preview(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  HistoryPage? sse_decode_opt_box_autoadd_history_page(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  HistoryTransferProgress? sse_decode_opt_box_autoadd_history_transfer_progress(
+    SseDeserializer deserializer,
+  );
 
   @protected
   PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer);
@@ -859,6 +1106,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void
+  sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLocalArchiveReader(
+    LocalArchiveReader self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
   sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLocalDatabase(
     LocalDatabase self,
     SseSerializer serializer,
@@ -880,6 +1134,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void
+  sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLocalArchiveReader(
+    LocalArchiveReader self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
   sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLocalDatabase(
     LocalDatabase self,
     SseSerializer serializer,
@@ -896,6 +1157,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void
   sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCloudDiscoveryClient(
     CloudDiscoveryClient self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
+  sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLocalArchiveReader(
+    LocalArchiveReader self,
     SseSerializer serializer,
   );
 
@@ -937,6 +1205,27 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_archive_date_range(
+    ArchiveDateRange self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_archive_read_access(
+    ArchiveReadAccess self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_archive_read_target(
+    ArchiveReadTarget self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_archived_chat(ArchivedChat self, SseSerializer serializer);
+
+  @protected
   void sse_encode_attachment(Attachment self, SseSerializer serializer);
 
   @protected
@@ -952,6 +1241,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_archive_read_access(
+    ArchiveReadAccess self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_archive_read_target(
+    ArchiveReadTarget self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_attachment(
     Attachment self,
     SseSerializer serializer,
@@ -959,6 +1260,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_box_autoadd_bool(bool self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_cached_chat_preview(
+    CachedChatPreview self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_box_autoadd_cloud_discovered_device(
@@ -979,8 +1286,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_box_autoadd_draft(Draft self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_history_page(
+    HistoryPage self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_history_transfer_progress(
+    HistoryTransferProgress self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_i_64(
     PlatformInt64 self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_local_archive_account(
+    LocalArchiveAccount self,
     SseSerializer serializer,
   );
 
@@ -1019,6 +1344,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_business_reply(BusinessReply self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_cached_chat_preview(
+    CachedChatPreview self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_capability_set(CapabilitySet self, SseSerializer serializer);
@@ -1114,7 +1445,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_gateway_state(GatewayState self, SseSerializer serializer);
 
   @protected
+  void sse_encode_history_cleanup(
+    HistoryCleanup self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_history_page(HistoryPage self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_history_transfer_control(
+    HistoryTransferControl self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_history_transfer_progress(
+    HistoryTransferProgress self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
@@ -1137,6 +1486,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_approval_request(
     List<ApprovalRequest> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_archive_date_range(
+    List<ArchiveDateRange> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_archived_chat(
+    List<ArchivedChat> self,
     SseSerializer serializer,
   );
 
@@ -1180,6 +1541,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_local_archive_account(
+    List<LocalArchiveAccount> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_model_option(
     List<ModelOption> self,
     SseSerializer serializer,
@@ -1192,6 +1559,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_offline_message(
+    List<OfflineMessage> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_pending_creation(
     List<PendingCreation> self,
     SseSerializer serializer,
@@ -1200,6 +1573,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_pending_operation(
     List<PendingOperation> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_prim_i_64_strict(
+    Int64List self,
     SseSerializer serializer,
   );
 
@@ -1237,6 +1616,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_local_archive_account(
+    LocalArchiveAccount self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_model_option(ModelOption self, SseSerializer serializer);
 
   @protected
@@ -1258,6 +1643,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_offline_message(
+    OfflineMessage self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_operation_outcome(
     OperationOutcome self,
     SseSerializer serializer,
@@ -1267,7 +1658,37 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_String(String? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_box_autoadd_archive_read_access(
+    ArchiveReadAccess? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_archive_read_target(
+    ArchiveReadTarget? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_bool(bool? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_cached_chat_preview(
+    CachedChatPreview? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_history_page(
+    HistoryPage? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_history_transfer_progress(
+    HistoryTransferProgress? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_box_autoadd_i_64(
@@ -1482,6 +1903,40 @@ class RustLibWire implements BaseWire {
       );
   late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCloudDiscoveryClient =
       _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCloudDiscoveryClientPtr
+          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
+
+  void
+  rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLocalArchiveReader(
+    ffi.Pointer<ffi.Void> ptr,
+  ) {
+    return _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLocalArchiveReader(
+      ptr,
+    );
+  }
+
+  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLocalArchiveReaderPtr =
+      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
+        'frbgen_bridge_mobile_rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLocalArchiveReader',
+      );
+  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLocalArchiveReader =
+      _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLocalArchiveReaderPtr
+          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
+
+  void
+  rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLocalArchiveReader(
+    ffi.Pointer<ffi.Void> ptr,
+  ) {
+    return _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLocalArchiveReader(
+      ptr,
+    );
+  }
+
+  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLocalArchiveReaderPtr =
+      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
+        'frbgen_bridge_mobile_rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLocalArchiveReader',
+      );
+  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLocalArchiveReader =
+      _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLocalArchiveReaderPtr
           .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
 
   void

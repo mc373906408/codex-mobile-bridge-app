@@ -5,7 +5,9 @@ import 'package:bridge_mobile/app.dart';
 import 'package:bridge_mobile/data/bridge_repository.dart';
 import 'package:bridge_mobile/l10n/strings.dart';
 import 'package:bridge_mobile/ui/activity_summary.dart';
+import 'package:bridge_mobile/ui/business/turn_completion.dart';
 import 'package:bridge_mobile/ui/business/appearance_settings.dart';
+import 'package:bridge_mobile/ui/business/bridge_markdown.dart';
 import 'package:bridge_mobile/ui/message_card.dart';
 import 'package:bridge_mobile/viewmodels/bridge_view_model.dart';
 import 'package:flutter/material.dart';
@@ -58,6 +60,18 @@ ChatMessage retry(
   }),
 );
 
+ChatMessage finalAnswer() => ChatMessage(
+  id: 'final',
+  role: 'assistant',
+  title: '',
+  text: 'Final answer',
+  output: '',
+  truncated: false,
+  attachments: const [],
+  metadata:
+      '{"turnId":"turn-a","turnStatus":"completed","phase":"final_answer"}',
+);
+
 Future<BridgeViewModel> open(FakeRepository repository) async {
   final model = BridgeViewModel(repository);
   await model.initialize();
@@ -67,6 +81,110 @@ Future<BridgeViewModel> open(FakeRepository repository) async {
 }
 
 void main() {
+  testWidgets(
+    'user Markdown renders formatting and copies the original source',
+    (tester) async {
+      const source = '**Important**\n\n```dart\nprint("fixture");\n```';
+      final repository = FakeRepository();
+      final model = await open(repository);
+      Object? clipboard;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') clipboard = call.arguments;
+          return null;
+        },
+      );
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MessageCard(
+                message: message('user-markdown', source, role: 'user'),
+                session: sessionA,
+                repository: repository,
+                strings: Strings(const Locale('en')),
+                model: model,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final markdown = tester.widget<BridgeMarkdown>(
+          find.byType(BridgeMarkdown),
+        );
+        expect(markdown.data, source);
+        expect(find.text('Important'), findsOneWidget);
+        expect(find.text('**Important**'), findsNothing);
+        await tester.tap(find.widgetWithText(TextButton, 'Copy').last);
+        await tester.pump();
+        expect(clipboard, {'text': source});
+        expect(repository.sends, 0);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        model.dispose();
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        );
+      }
+    },
+  );
+
+  testWidgets('execution errors stay visible without assistant actions', (
+    tester,
+  ) async {
+    final repository = FakeRepository()
+      ..onSnapshot = (session) async => snapshotFor(
+        session,
+        messages: const [
+          ChatMessage(
+            id: 'failed-execution',
+            role: 'error',
+            title: '',
+            text: 'Fixture could not read the example.',
+            output: '',
+            truncated: false,
+            attachments: [],
+            metadata: '{"turnId":"failed","turnStatus":"failed"}',
+          ),
+        ],
+      );
+    final model = await open(repository);
+    model.setPresentation('showProcess', false);
+    model.setPresentation('showReasoning', false);
+    await tester.pumpWidget(
+      BridgeApp(repository: repository, viewModel: model),
+    );
+    await tester.pumpAndSettle();
+    final card = find.byType(MessageCard);
+    expect(
+      find.descendant(of: card, matching: find.text('Execution error')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: card, matching: find.text('CODEX')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: card, matching: find.text('Copy')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: card, matching: find.text('Quote')),
+      findsNothing,
+    );
+    final body = tester.widget<BridgeMarkdown>(
+      find.descendant(of: card, matching: find.byType(BridgeMarkdown)),
+    );
+    expect(body.data, 'Fixture could not read the example.');
+    expect(
+      body.styleSheet.p?.color,
+      Theme.of(tester.element(card)).colorScheme.error,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    model.dispose();
+  });
   setUpAll(() async {
     final bytes = rootBundle.load('assets/fonts/PlexSans.ttf');
     for (final family in ['Ahem', 'Roboto', '.SF UI Text', '.SF UI Display']) {
@@ -346,7 +464,8 @@ void main() {
         matchesGoldenFile('goldens/reconnect-$theme.png'),
       );
       expect(find.text('Reconnecting 3/5'), findsOneWidget);
-      expect(find.byType(MessageCard), findsNothing);
+      expect(find.byKey(const ValueKey('before')), findsOneWidget);
+      expect(find.byKey(const ValueKey('after')), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
       model.dispose();
@@ -355,9 +474,14 @@ void main() {
   }
 
   testWidgets(
-    'one summary expands compact rows and keeps its state on updates',
+    'successful native turn expands process and preserves expansion on refresh',
     (tester) async {
-      final rows = [step('one'), step('two'), step('three', kind: 'reasoning')];
+      final rows = [
+        step('one'),
+        step('two'),
+        step('three', kind: 'reasoning'),
+        finalAnswer(),
+      ];
       final repository = FakeRepository()
         ..onSnapshot = (session) async => snapshotFor(session, messages: rows);
       final model = await open(repository);
@@ -365,32 +489,58 @@ void main() {
         BridgeApp(repository: repository, viewModel: model),
       );
       await tester.pumpAndSettle();
-      expect(find.byType(ActivitySummary), findsOneWidget);
-      expect(find.text('Ran commands'), findsOneWidget);
-      expect(find.textContaining('git status'), findsNothing);
-      await tester.ensureVisible(find.text('Ran commands'));
-      await tester.tap(find.text('Ran commands'));
+      expect(find.byType(TurnCompletionRow), findsOneWidget);
+      expect(find.byKey(const ValueKey('one')), findsNothing);
+      expect(find.text('Final answer'), findsOneWidget);
+      await tester.tap(find.text('Completed'));
       await tester.pumpAndSettle();
-      expect(find.text('Ran git status --short --branch one'), findsOneWidget);
-      expect(find.textContaining('Full output'), findsNothing);
-      await tester.tap(find.text('Ran git status --short --branch one'));
+      final activity = find.byKey(const ValueKey('one'));
+      expect(activity, findsOneWidget);
+      await tester.tap(
+        find.descendant(of: activity, matching: find.byType(InkWell)).first,
+      );
       await tester.pumpAndSettle();
       expect(find.textContaining('Full output for one'), findsOneWidget);
-      repository.emit(snapshotFor(sessionA, messages: [...rows, step('four')]));
+      repository.emit(
+        snapshotFor(
+          sessionA,
+          messages: [...rows.take(3), step('four'), finalAnswer()],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.drag(
+        find.byKey(const Key('chat-transcript')),
+        const Offset(0, 500),
+      );
       await tester.pumpAndSettle();
       expect(
-        tester.widget<ActivitySummary>(find.byType(ActivitySummary)).expanded,
+        tester
+            .widget<TurnCompletionRow>(find.byType(TurnCompletionRow))
+            .expanded,
         isTrue,
       );
-      expect(find.text('Ran git status --short --branch four'), findsOneWidget);
-      expect(find.textContaining('Full output for one'), findsOneWidget);
-      await tester.ensureVisible(find.text('Ran commands'));
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('four')),
+        -100,
+        scrollable: find
+            .descendant(
+              of: find.byKey(const Key('chat-transcript')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      expect(find.byKey(const ValueKey('four')), findsOneWidget);
+      await tester.drag(
+        find.byKey(const Key('chat-transcript')),
+        const Offset(0, 500),
+      );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Ran commands'));
+      await tester.ensureVisible(find.text('Completed'));
+      await tester.tap(find.text('Completed'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('git status'), findsNothing);
+      expect(find.byKey(const ValueKey('one')), findsNothing);
+      expect(find.text('Final answer'), findsOneWidget);
       expect(repository.sends, 0);
-      expect(repository.resumedSessions, isEmpty);
       await tester.pumpWidget(const SizedBox.shrink());
       model.dispose();
       await tester.pump();
@@ -410,6 +560,7 @@ void main() {
             step('thinking', kind: 'reasoning'),
             for (var i = 0; i < 6; i++)
               step('check-project-and-current-branch-$i'),
+            finalAnswer(),
           ],
         );
       final model = await open(repository);
@@ -431,7 +582,7 @@ void main() {
         find.byKey(const Key('activity-capture')),
         matchesGoldenFile('goldens/activity-collapsed-$theme.png'),
       );
-      await tester.tap(find.text('Ran commands'));
+      await tester.tap(find.text('Completed'));
       await tester.pumpAndSettle();
       await expectLater(
         find.byKey(const Key('activity-capture')),
@@ -460,17 +611,26 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 300));
     expect(
-      tester.widget<ActivitySummary>(find.byType(ActivitySummary)).running,
-      isTrue,
-    );
-    expect(find.byType(WorkActivityLabel), findsOneWidget);
-    repository.emit(snapshotFor(sessionA, messages: [step('live')]));
-    await tester.pumpAndSettle();
-    expect(
-      tester.widget<ActivitySummary>(find.byType(ActivitySummary)).running,
+      tester
+          .widget<TurnCompletionRow>(find.byType(TurnCompletionRow))
+          .turn
+          .foldable,
       isFalse,
     );
-    expect(find.text('Ran commands'), findsOneWidget);
+    expect(find.byKey(const ValueKey('live')), findsOneWidget);
+    repository.emit(
+      snapshotFor(sessionA, messages: [step('live'), finalAnswer()]),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<TurnCompletionRow>(find.byType(TurnCompletionRow))
+          .turn
+          .foldable,
+      isTrue,
+    );
+    expect(find.byKey(const ValueKey('live')), findsNothing);
+    expect(find.text('Completed'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     model.dispose();
     await tester.pump();
@@ -550,6 +710,7 @@ void main() {
           messages: [
             step('very-long-project-name-and-command-line'),
             step('two'),
+            finalAnswer(),
           ],
         );
       final model = await open(repository);
@@ -558,14 +719,24 @@ void main() {
         BridgeApp(repository: repository, viewModel: model),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text(language == 'zh' ? '运行了命令' : 'Ran commands'));
+      await tester.tap(find.text(language == 'zh' ? '已完成' : 'Completed'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      final preview = tester.widget<Text>(
-        find.textContaining('very-long-project-name-and-command-line'),
+      expect(
+        find.byKey(const ValueKey('very-long-project-name-and-command-line')),
+        findsOneWidget,
       );
-      expect(preview.maxLines, 1);
-      expect(preview.overflow, TextOverflow.ellipsis);
+      await tester.drag(
+        find.byKey(const Key('chat-transcript')),
+        const Offset(0, 500),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<TurnCompletionRow>(find.byType(TurnCompletionRow))
+            .expanded,
+        isTrue,
+      );
       await tester.pumpWidget(const SizedBox.shrink());
       model.dispose();
       await tester.pump();

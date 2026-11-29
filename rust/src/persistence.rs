@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -9,7 +9,13 @@ use crate::security::{GatewayAddress, fingerprint};
 
 pub struct Store {
     db: Mutex<Connection>,
+    path: String,
+    archive: Mutex<Option<Arc<crate::archive::Archive>>>,
 }
+
+mod outbox;
+mod queue_receipts;
+pub(crate) use outbox::{DeliveryOwner, OfflineDelivery};
 
 impl Store {
     pub fn open(path: &str) -> Result<Self> {
@@ -54,9 +60,21 @@ impl Store {
              CREATE UNIQUE INDEX IF NOT EXISTS one_unresolved_operation
                ON operations(scope, action) WHERE status = 'unknown';
              CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS operation_intents (
+               id TEXT PRIMARY KEY REFERENCES operations(id) ON DELETE CASCADE,
+               body TEXT NOT NULL CHECK(json_valid(body)));
              CREATE TABLE IF NOT EXISTS operation_authority (
                id TEXT PRIMARY KEY REFERENCES operations(id) ON DELETE CASCADE,
                gateway_identity TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS offline_delivery_profiles (
+               scope TEXT PRIMARY KEY, owner TEXT NOT NULL, account TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS offline_outbox (
+               position INTEGER PRIMARY KEY AUTOINCREMENT,
+               id TEXT NOT NULL UNIQUE,
+               scope TEXT NOT NULL REFERENCES offline_delivery_profiles(scope) ON DELETE CASCADE,
+               body TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('pending','checking','failed')),
+               created_at INTEGER NOT NULL, error TEXT NOT NULL DEFAULT '');
+             CREATE INDEX IF NOT EXISTS offline_outbox_order ON offline_outbox(scope, position);
              ",
         )?;
         if version < 4 {
@@ -64,7 +82,31 @@ impl Store {
         }
         tx.execute_batch("PRAGMA user_version=5;")?;
         tx.commit()?;
-        Ok(Self { db: Mutex::new(db) })
+        Ok(Self {
+            db: Mutex::new(db),
+            path: path.into(),
+            archive: Mutex::new(None),
+        })
+    }
+
+    pub(crate) fn open_archive(&self) -> Result<Arc<crate::archive::Archive>> {
+        let mut slot = self.archive.lock().unwrap();
+        if let Some(archive) = slot.as_ref() {
+            return Ok(archive.clone());
+        }
+        let archive = crate::archive::Archive::shared(&self.path)?;
+        *slot = Some(archive.clone());
+        Ok(archive)
+    }
+
+    pub(crate) fn existing_archive(&self) -> Result<Option<Arc<crate::archive::Archive>>> {
+        if let Some(archive) = self.archive.lock().unwrap().as_ref() {
+            return Ok(Some(archive.clone()));
+        }
+        if self.path == ":memory:" || !crate::archive::Archive::path(&self.path).is_file() {
+            return Ok(None);
+        }
+        self.open_archive().map(Some)
     }
 
     pub fn computers(&self) -> Result<Vec<Computer>> {
@@ -168,14 +210,32 @@ impl Store {
     }
 
     pub fn remove_computer(&self, id: &str) -> Result<()> {
+        self.remove_connection(id, true, true)
+    }
+
+    pub fn unlink_computer(&self, id: &str, erase_archive: bool) -> Result<()> {
+        self.remove_connection(id, erase_archive, false)
+    }
+
+    fn remove_connection(
+        &self,
+        id: &str,
+        erase_archive: bool,
+        purge_operations: bool,
+    ) -> Result<()> {
+        if let Some(archive) = self.existing_archive()? {
+            archive.unlink(id, erase_archive)?;
+        }
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
         // Scopes are structured JSON, not a prefix match on untrusted IDs.
-        for table in ["drafts", "operations"] {
-            tx.execute(
-                &format!("DELETE FROM {table} WHERE json_extract(scope,'$[0].computer_id')=?1"),
-                [id],
-            )?;
+        if purge_operations {
+            for table in ["drafts", "operations", "offline_delivery_profiles"] {
+                tx.execute(
+                    &format!("DELETE FROM {table} WHERE json_extract(scope,'$[0].computer_id')=?1"),
+                    [id],
+                )?;
+            }
         }
         tx.execute("DELETE FROM computers WHERE id=?1", [id])?;
         tx.commit()?;
@@ -305,6 +365,12 @@ impl Store {
                 "Submission may have reached the computer"
             ],
         )?;
+        if matches!(action, "send" | "message-management") {
+            tx.execute(
+                "INSERT INTO operation_intents(id,body) VALUES (?1,?2)",
+                params![id, body.to_string()],
+            )?;
+        }
         if !gateway.is_empty() {
             tx.execute(
                 "INSERT INTO operation_authority(id,gateway_identity) VALUES (?1,?2)",
@@ -321,7 +387,9 @@ impl Store {
             OutcomeKind::NotSubmitted => "not_submitted",
             OutcomeKind::Unknown => "unknown",
         };
-        self.db.lock().unwrap().execute(
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
             "UPDATE operations SET status=?1,message=?2,result=?3 WHERE id=?4",
             params![
                 state,
@@ -330,12 +398,16 @@ impl Store {
                 outcome.id
             ],
         )?;
+        if outcome.kind != OutcomeKind::Unknown {
+            tx.execute("DELETE FROM operation_intents WHERE id=?1", [&outcome.id])?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
     pub fn pending(&self, scope: &str) -> Result<Vec<PendingOperation>> {
         let db = self.db.lock().unwrap();
-        let mut statement = db.prepare("SELECT id,action,created_at,message FROM operations WHERE scope=?1 AND status='unknown' ORDER BY created_at")?;
+        let mut statement = db.prepare("SELECT o.id,o.action,o.created_at,o.message,i.body FROM operations o LEFT JOIN operation_intents i ON i.id=o.id WHERE o.scope=?1 AND o.status='unknown' ORDER BY o.created_at")?;
         Ok(statement
             .query_map([scope], |row| {
                 Ok(PendingOperation {
@@ -343,6 +415,17 @@ impl Store {
                     action: row.get(1)?,
                     created_at: row.get(2)?,
                     message: row.get(3)?,
+                    display: row
+                        .get::<_, Option<String>>(4)?
+                        .and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok())
+                        .map(|body| {
+                            serde_json::json!({
+                                    "text": body["text"], "attachments": body["attachments"],
+                            "sourceId": body["id"], "editId": body["editId"]
+                                })
+                            .to_string()
+                        })
+                        .unwrap_or_else(|| "{}".into()),
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?)
@@ -354,10 +437,14 @@ impl Store {
                 "Explicit confirmation of a desktop check is required".into(),
             ));
         }
-        self.db.lock().unwrap().execute(
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
             "UPDATE operations SET status='reviewed' WHERE scope=?1 AND id=?2 AND status='unknown'",
             params![scope, id],
         )?;
+        tx.execute("DELETE FROM operation_intents WHERE id IN (SELECT id FROM operations WHERE scope=?1 AND id=?2 AND status='reviewed')", params![scope, id])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -398,6 +485,7 @@ impl Store {
         let rows = statement.query_map(params![computer, account], |row| {
             Ok((
                 PendingOperation {
+                    display: "{}".into(),
                     id: row.get(0)?,
                     action: row.get(1)?,
                     created_at: row.get(2)?,

@@ -2,6 +2,7 @@ mod adapters;
 #[cfg(target_os = "android")]
 mod android_tls;
 pub mod api;
+mod archive;
 mod cloud_crypto;
 mod engine;
 mod error;

@@ -511,9 +511,10 @@ async fn historical_metadata_never_becomes_control_state() {
     assert!(current.approvals.is_empty());
     assert!(!current.capabilities.send);
     assert!(!current.connected);
-    let page = adapters::history(&engine.transport, &session, "older")
+    let page = adapters::snapshot_page(&engine.transport, &session, "older")
         .await
-        .unwrap();
+        .unwrap()
+        .history;
     assert_eq!(page.messages.len(), 1);
 }
 

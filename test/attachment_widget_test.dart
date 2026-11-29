@@ -1,3 +1,5 @@
+import 'support/mobile_navigation.dart';
+
 import 'dart:async';
 import 'dart:typed_data';
 
@@ -227,7 +229,7 @@ void main() {
     },
   );
 
-  attachmentTest('failed fullscreen load retains the thumbnail and can retry', (
+  attachmentTest('failed fullscreen load hides the image until reopened', (
     tester,
   ) async {
     final requested = <bool>[];
@@ -241,12 +243,22 @@ void main() {
     await mount(tester);
     openHistoryPhoto(tester);
     await tester.pumpAndSettle();
-    expect(previewImages, findsOneWidget);
-    expect(find.byTooltip('Retry'), findsOneWidget);
-    await tester.tap(find.byTooltip('Retry'));
+    expect(previewImages, findsNothing);
+    expect(
+      find.text('Could not load the image. Close and try again.'),
+      findsOneWidget,
+    );
+    expect(find.byTooltip('Retry'), findsNothing);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    openHistoryPhoto(tester);
     await tester.pumpAndSettle();
     expect(requested, [true, false, false]);
-    expect(find.byTooltip('Retry'), findsNothing);
+    expect(previewImages, findsOneWidget);
+    expect(
+      find.text('Could not load the image. Close and try again.'),
+      findsNothing,
+    );
   });
 
   attachmentTest(
@@ -288,6 +300,58 @@ void main() {
     },
   );
 
+  attachmentTest('quoting an image stages the original without uploading', (
+    tester,
+  ) async {
+    final requested = <bool>[];
+    repository.onSnapshot = (session) async =>
+        snapshotFor(session, messages: [historyMessage]);
+    repository.onImageVariant = (_, _, thumbnail) async {
+      requested.add(thumbnail);
+      return AttachmentImageData(bytes: syntheticImage, isOriginal: !thumbnail);
+    };
+    await mount(tester);
+    openHistoryPhoto(tester);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Quote'));
+    await tester.pumpAndSettle();
+    expect(previewDialog, findsNothing);
+    expect(model.stagedAttachments.single.name, historyPhoto.name);
+    expect(model.stagedAttachments.single.bytes, syntheticImage);
+    expect(requested, [true, false]);
+    expect(repository.uploads, 0);
+    expect(repository.sends, 0);
+  });
+
+  attachmentTest(
+    'a pending image quote cannot stage after the account changes',
+    (tester) async {
+      final original = Completer<AttachmentImageData>();
+      repository.onSnapshot = (session) async =>
+          snapshotFor(session, messages: [historyMessage]);
+      repository.onImageVariant = (_, _, thumbnail) async => thumbnail
+          ? AttachmentImageData(bytes: syntheticImage, isOriginal: false)
+          : original.future;
+      await mount(tester);
+      openHistoryPhoto(tester);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Quote'));
+      await tester.pump();
+      repository.emit(
+        snapshotFor(sessionA, account: 'account-b', messages: [historyMessage]),
+      );
+      await tester.pumpAndSettle();
+      original.complete(
+        AttachmentImageData(bytes: syntheticImage, isOriginal: true),
+      );
+      await tester.pumpAndSettle();
+      expect(model.stagedAttachments, isEmpty);
+      expect(repository.uploads, 0);
+      expect(repository.sends, 0);
+      expect(previewImages, findsNothing);
+    },
+  );
+
   for (final size in [const Size(390, 844), const Size(1024, 768)]) {
     attachmentTest('photo chooser, preview and removal fit $size', (
       tester,
@@ -314,7 +378,8 @@ void main() {
       await tester.tap(find.byTooltip('Preview image'));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('image-preview-dialog')), findsOneWidget);
-      expect(find.byType(InteractiveViewer), findsOneWidget);
+      expect(find.byKey(const Key('image-preview-content')), findsOneWidget);
+      expect(find.text('100%'), findsOneWidget);
       expect(repository.imageReads, 0);
       await tester.tap(find.byTooltip('Close'));
       await tester.pumpAndSettle();
@@ -370,14 +435,7 @@ void main() {
       expect(model.attachments, isEmpty);
       expect(model.error, isNull);
       expect(
-        tester
-            .widget<IconButton>(
-              find.byWidgetPredicate(
-                (widget) =>
-                    widget is IconButton && widget.tooltip == 'Add attachment',
-              ),
-            )
-            .onPressed,
+        tester.widget<TextButton>(composerButton('attachments')).onPressed,
         isNotNull,
       );
     },
@@ -454,7 +512,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(model.stagedAttachments, hasLength(1));
       expect(repository.uploads, 0);
-      await tester.tap(find.widgetWithText(FilledButton, 'Send ↑'));
+      await tester.tap(composerButton('submit'));
       await tester.pumpAndSettle();
       expect(repository.uploads, 1);
       expect(repository.sends, 1);
@@ -591,21 +649,21 @@ void main() {
       await mount(tester);
       await pickPhoto(tester, settle: false);
       await tester.pump(const Duration(milliseconds: 400));
-      final send = find.widgetWithText(FilledButton, 'Send ↑');
+      final send = composerButton('submit');
       expect(preparations, 1);
       expect(find.byType(AttachmentImage), findsOneWidget);
-      expect(tester.widget<FilledButton>(send).onPressed, isNotNull);
+      expect(tester.widget<TextButton>(send).onPressed, isNotNull);
       expect(repository.imageReads, 0);
       expect(repository.uploads, 0);
       await tester.tap(send);
       await tester.pump();
       expect(repository.uploads, 0);
-      expect(tester.widget<FilledButton>(send).onPressed, isNotNull);
+      expect(tester.widget<TextButton>(send).onPressed, isNull);
       encoded.complete(syntheticJpeg);
       await tester.pump();
       expect(repository.uploads, 1);
       expect(repository.sends, 0);
-      expect(tester.widget<FilledButton>(send).onPressed, isNotNull);
+      expect(tester.widget<TextButton>(send).onPressed, isNull);
       expect(
         find.byWidgetPredicate(
           (widget) =>

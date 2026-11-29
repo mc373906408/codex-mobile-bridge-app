@@ -106,8 +106,9 @@ class TranscriptRow {
 /// retry starts a new turn; their current activity identity follows the latest.
 List<TranscriptRow> groupTranscriptRows(
   List<ChatMessage> messages,
-  ChatAppearance appearance,
-) {
+  ChatAppearance appearance, {
+  bool groupActivities = true,
+}) {
   final rows = <TranscriptRow>[];
   TranscriptRow? group;
   for (final message in messages) {
@@ -115,7 +116,7 @@ List<TranscriptRow> groupTranscriptRows(
     final reconnect = reconnectStatus(message);
     final kind = reconnect != null
         ? TranscriptRowKind.reconnect
-        : isWorkActivity(message)
+        : groupActivities && isWorkActivity(message)
         ? TranscriptRowKind.activity
         : TranscriptRowKind.message;
     final turn = textValue(metadata['turnId']);
@@ -191,7 +192,7 @@ String activityDetailLabel(BuildContext context, ChatMessage message) {
     ].join(' ');
   }
   if (kind == WorkActivityKind.reasoning) {
-    return words(context, '思考摘要', 'Thinking summary');
+    return words(context, '思考摘要', 'Reasoning summary');
   }
   return message.title.isNotEmpty
       ? message.title
@@ -231,7 +232,7 @@ class ActivitySummary extends StatelessWidget {
     final label = running
         ? words(context, '正在思考与处理…', 'Thinking and working…')
         : labels.isEmpty
-        ? words(context, '思考摘要', 'Thinking summary')
+        ? words(context, '思考摘要', 'Reasoning summary')
         : labels.join(' · ');
     final colors = Theme.of(context).colorScheme;
     return Padding(
@@ -282,10 +283,12 @@ class WorkActivityLabel extends StatefulWidget {
     required this.label,
     required this.running,
     this.icon = Icons.auto_awesome_outlined,
+    this.dot = false,
   });
   final String label;
   final bool running;
   final IconData icon;
+  final bool dot;
   @override
   State<WorkActivityLabel> createState() => _WorkActivityLabelState();
 }
@@ -343,14 +346,26 @@ class _WorkActivityLabelState extends State<WorkActivityLabel>
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(widget.icon, size: 17, color: colors.onSurfaceVariant),
+          if (widget.dot)
+            DecoratedBox(
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: colors.primary,
+              ),
+              child: const SizedBox.square(dimension: 7),
+            )
+          else
+            Icon(widget.icon, size: 17, color: colors.onSurfaceVariant),
           const SizedBox(width: 8),
           Flexible(
             child: Text(
               widget.label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
+              style: TextStyle(
+                fontSize: widget.dot ? 12 : 13,
+                color: colors.onSurfaceVariant,
+              ),
             ),
           ),
         ],

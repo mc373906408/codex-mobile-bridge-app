@@ -1,9 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart'
+    show WidgetsBinding, WidgetsBindingObserver, AppLifecycleState;
 import 'package:path_provider/path_provider.dart';
 
 import '../src/rust/api/client.dart' as native;
@@ -13,15 +16,86 @@ import '../notifications/cloud_push_bridge.dart';
 import 'cloud_accounts.dart';
 import 'computer_names.dart';
 import 'business_repository.dart';
+import 'retained_history.dart';
 
 export 'bridge_types.dart';
+export 'retained_history.dart';
 
 part 'native_repository_connections.dart';
 part 'native_repository_sessions.dart';
 part 'native_repository_cloud.dart';
 part 'native_repository_business.dart';
+part 'native_repository_archive.dart';
+
+abstract interface class HistoryArchiveRepository
+    implements OfflineHistoryReader {
+  Future<ArchiveConditions> historyTransferConditions();
+  Future<String?> historyCatalog(Computer computer, String cursor);
+  Future<String> historyTransferUsage(Computer computer);
+  Future<HistoryTransferProgress> prepareHistory(
+    Computer computer,
+    List<String> ids,
+    String? priority, {
+    ArchiveReadTarget? readTarget,
+  });
+  Future<HistoryTransferProgress?> historyTransferProgress(Computer computer);
+  Future<HistoryTransferProgress?> advanceHistory(
+    Computer computer, {
+    int? freeBytes,
+  });
+  Future<void> controlHistory(
+    Computer computer,
+    HistoryTransferControl control,
+  );
+  @override
+  Future<List<ArchivedChat>> offlineChats(Computer computer);
+  @override
+  Future<HistoryPage> offlineHistory(
+    Computer computer,
+    SessionRef session,
+    int offset,
+  );
+  @override
+  Future<DownloadChunk> offlineAttachment(
+    Computer computer,
+    SessionRef session,
+    String version,
+    int offset, {
+    ArchiveReadAccess? access,
+    String? recordKey,
+  });
+  @override
+  Future<HistoryCleanup> clearOfflineHistory(
+    Computer computer,
+    int start,
+    int end,
+  );
+}
+
+typedef ArchiveConditions = ({
+  bool available,
+  bool unmetered,
+  String epoch,
+  int? freeBytes,
+});
+
+abstract interface class ChatArchiveRepository {
+  Future<ArchiveReadAccess?> verifyArchiveRead(
+    SessionRef session,
+    String account,
+  );
+  Future<HistoryPage?> archivedHistoryBefore(
+    Computer computer,
+    ArchiveReadAccess access,
+    String key,
+    String version,
+  );
+}
 
 abstract class BridgeRepository extends BusinessRepository {
+  Listenable? get archiveAccessChanges => null;
+  int archiveAccessRevision(Computer computer) => 0;
+
   Future<void> initialize();
   String? get storageWarning => null;
   Future<UiPreferences> preferences();
@@ -33,6 +107,8 @@ abstract class BridgeRepository extends BusinessRepository {
   Future<List<Computer>> computers();
   Future<void> saveComputer(Computer computer);
   Future<void> removeComputer(Computer computer);
+  Future<void> unlinkComputer(Computer computer, {bool eraseArchive = false}) =>
+      removeComputer(computer);
   Future<AuthStatus> connect(Computer computer);
   Stream<String> connectionStates(Computer computer) => const Stream.empty();
   Future<RelayTransportStatus?> relayTransportStatus(Computer computer) async =>
@@ -47,6 +123,10 @@ abstract class BridgeRepository extends BusinessRepository {
     int offset,
   );
   Future<SessionSnapshot> snapshot(SessionRef session);
+  Future<CachedChatPreview?> cachedChatPreview(
+    SessionRef session,
+    String account,
+  ) async => null;
   Future<SessionPage> sessionsForEntry(
     Computer computer,
     Provider provider,
@@ -79,6 +159,29 @@ abstract class BridgeRepository extends BusinessRepository {
   Future<void> pause();
   Future<Draft> draft(SessionRef session, String account);
   Future<void> saveDraft(SessionRef session, String account, Draft draft);
+  bool get supportsOfflineDelivery => false;
+  Future<bool> verifyOfflineDelivery(
+    SessionRef session,
+    String account,
+  ) async => false;
+  Future<List<OfflineMessage>> offlineMessages(
+    SessionRef session,
+    String account,
+  ) async => const [];
+  Future<int> enqueueOffline(
+    SessionRef session,
+    String account,
+    Draft draft,
+    String locale,
+  ) => throw UnsupportedError('Offline outbox unavailable');
+  Future<void> changeOffline(
+    SessionRef session,
+    String account,
+    String id,
+    String? text,
+  ) => throw UnsupportedError('Offline outbox unavailable');
+  Future<bool> flushOfflineDelivery(Computer computer) async => false;
+  Future<void> cancelOfflineDelivery(Computer computer) async {}
   Future<List<PendingOperation>> pending(SessionRef session, String account);
   Future<void> markReviewed(SessionRef session, String account, String id);
   Future<List<PendingCreation>> pendingCreations(Computer computer);
@@ -153,6 +256,19 @@ abstract class _NativeBridgeState
   final Set<String> _blocked = {};
   final Set<String> _cloudAllowed = {};
   final Map<String, int> _clientGenerations = {};
+  final _archiveChanges = ValueNotifier<int>(0);
+  final Map<String, int> _archiveRevisions = {};
+  @override
+  Listenable get archiveAccessChanges => _archiveChanges;
+  @override
+  int archiveAccessRevision(Computer computer) =>
+      _archiveRevisions[computer.id] ?? 0;
+
+  void _invalidateArchiveAccess(String id) {
+    _archiveRevisions[id] = (_archiveRevisions[id] ?? 0) + 1;
+    _archiveChanges.value++;
+  }
+
   @override
   late final CloudAccountManager cloudAccounts = CloudAccountManager(
     vault: SecureCloudVault(_secure),
@@ -230,11 +346,19 @@ abstract class _NativeBridgeState
   @override
   Future<void> close() async {
     _closed = true;
+    for (final id in {..._clients.keys, ..._opening.keys}) {
+      _invalidateArchiveAccess(id);
+    }
     await pause();
   }
 }
 
 class NativeBridgeRepository extends _NativeBridgeState
-    with _NativeConnections, _NativeSessions, _NativeCloud, _NativeBusiness {
+    with
+        _NativeConnections,
+        _NativeSessions,
+        _NativeCloud,
+        _NativeBusiness,
+        _NativeHistoryArchive {
   NativeBridgeRepository({super.secureStorage, super.previewStorage});
 }

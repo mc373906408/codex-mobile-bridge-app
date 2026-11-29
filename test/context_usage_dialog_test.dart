@@ -101,33 +101,30 @@ Future<void> _closeApp(WidgetTester tester, BridgeViewModel model) async {
 }
 
 void main() {
-  final action = find.widgetWithText(FilledButton, 'Compact context');
-  final confirm = find.widgetWithText(FilledButton, 'Confirm');
+  final action = find.widgetWithText(OutlinedButton, 'Compact context');
+  final panel = find.byKey(const Key('context-usage-dialog'));
 
-  testWidgets('compact uses the live session after explicit confirmation', (
+  testWidgets('compact uses live state and closes on acknowledgement', (
     tester,
   ) async {
     final repository = _CompactRepository()
       ..onSnapshot = (session) async => _snapshot(session);
     final model = await _openPanel(tester, repository);
-    expect(find.text('23.9%'), findsOneWidget);
-    expect(find.text('209,675'), findsOneWidget);
-    expect(find.text('875,900'), findsOneWidget);
+    expect(find.text('Context used · 23.9%'), findsOneWidget);
+    expect(find.text('Tokens used · 209,675'), findsOneWidget);
+    expect(find.text('Context capacity · 875,900'), findsOneWidget);
     expect(repository.writes, isEmpty);
     model.editDraft('Unsaved thought');
     await tester.pump();
 
-    await tester.tap(action);
+    repository.emit(
+      _snapshot(sessionA, token: 'live-control', usedTokens: 10200),
+    );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Cancel'));
-    await tester.pumpAndSettle();
+    expect(find.text('Tokens used · 10,200'), findsOneWidget);
+    expect(find.text('Tokens used · 209,675'), findsNothing);
     expect(repository.writes, isEmpty);
-
     await tester.tap(action);
-    await tester.pumpAndSettle();
-    repository.emit(_snapshot(sessionA, token: 'live-control'));
-    await tester.pumpAndSettle();
-    await tester.tap(confirm);
     await tester.pumpAndSettle();
     expect(repository.writes, hasLength(1));
     final (snapshot, command, parameters) = repository.writes.single;
@@ -138,8 +135,8 @@ void main() {
     expect(parameters, isEmpty);
     expect(
       tester
-          .widget<FilledButton>(
-            find.widgetWithText(FilledButton, 'Submitting…'),
+          .widget<OutlinedButton>(
+            find.widgetWithText(OutlinedButton, 'Submitting…'),
           )
           .onPressed,
       isNull,
@@ -147,94 +144,68 @@ void main() {
 
     repository.outcome.complete(OutcomeKind.accepted);
     await tester.pumpAndSettle();
-    expect(find.text('Compaction requested.'), findsOneWidget);
-    expect(tester.widget<FilledButton>(action).onPressed, isNull);
-    expect(find.text('209,675'), findsOneWidget);
-
-    repository.emit(_snapshot(sessionA, usedTokens: 10200));
-    await tester.pumpAndSettle();
-    expect(find.text('10,200'), findsOneWidget);
-    expect(find.text('209,675'), findsNothing);
-    await tester.tap(find.byTooltip('Close'));
-    await tester.pumpAndSettle();
+    expect(find.text('Context compaction submitted'), findsOneWidget);
+    expect(panel, findsNothing);
     expect(model.selected, sessionA);
     expect(model.draftText, 'Unsaved thought');
     expect(repository.sends, 0);
     await _closeApp(tester, model);
   });
 
-  testWidgets('live state disables compaction without hiding the action', (
-    tester,
-  ) async {
-    final repository = _CompactRepository()
-      ..onSnapshot = (session) async => _snapshot(session, compact: null);
-    final model = await _openPanel(tester, repository);
-    expect(tester.widget<FilledButton>(action).onPressed, isNull);
-    expect(
-      find.text('Manual compaction is unavailable for this chat.'),
-      findsOneWidget,
-    );
-    for (final (snapshot, reason) in [
-      (
+  testWidgets(
+    'live capability controls the action, including busy and offline',
+    (tester) async {
+      final repository = _CompactRepository()
+        ..onSnapshot = (session) async => _snapshot(session, compact: null);
+      final model = await _openPanel(tester, repository);
+      expect(action, findsNothing);
+      for (final snapshot in [
         _snapshot(sessionA, connected: false),
-        'Connect this chat before compacting.',
-      ),
-      (
         _snapshot(sessionA, running: true),
-        'Wait for this chat to become idle.',
-      ),
-      (
         _snapshot(sessionA, waiting: true),
-        'Wait for this chat to become idle.',
-      ),
-    ]) {
-      repository.emit(snapshot);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 250));
-      expect(tester.widget<FilledButton>(action).onPressed, isNull);
-      expect(find.text(reason), findsOneWidget);
-    }
-    repository.emit(_snapshot(sessionA));
-    await tester.pumpAndSettle();
-    expect(tester.widget<FilledButton>(action).onPressed, isNotNull);
-    expect(repository.writes, isEmpty);
-    await _closeApp(tester, model);
-  });
+      ]) {
+        repository.emit(snapshot);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(tester.widget<OutlinedButton>(action).onPressed, isNull);
+      }
+      repository.emit(_snapshot(sessionA));
+      await tester.pumpAndSettle();
+      expect(tester.widget<OutlinedButton>(action).onPressed, isNotNull);
+      expect(repository.writes, isEmpty);
+      await _closeApp(tester, model);
+    },
+  );
 
-  testWidgets('a changed account while confirming cannot compact', (
+  testWidgets('changing accounts closes the context panel without a write', (
     tester,
   ) async {
     final repository = _CompactRepository()
       ..onSnapshot = (session) async => _snapshot(session);
     final model = await _openPanel(tester, repository);
-    await tester.tap(action);
-    await tester.pumpAndSettle();
+    expect(panel, findsOneWidget);
     repository.emit(_snapshot(sessionA, account: 'account-b'));
     await tester.pumpAndSettle();
-    await tester.tap(confirm);
-    await tester.pumpAndSettle();
     expect(repository.writes, isEmpty);
-    expect(tester.widget<FilledButton>(action).onPressed, isNull);
-    expect(find.text('The chat changed. Reopen this panel.'), findsOneWidget);
-    expect(find.text('209,675'), findsNothing);
+    expect(panel, findsNothing);
+    expect(find.textContaining('209,675'), findsNothing);
     await _closeApp(tester, model);
   });
 
-  testWidgets('disconnecting during confirmation never submits', (
-    tester,
-  ) async {
+  testWidgets('disconnecting before the action never submits', (tester) async {
     final repository = _CompactRepository()
       ..onSnapshot = (session) async => _snapshot(session);
     final model = await _openPanel(tester, repository);
-    await tester.tap(action);
-    await tester.pumpAndSettle();
     repository.emit(_snapshot(sessionA, connected: false));
     await tester.pumpAndSettle();
-    await tester.tap(confirm);
+    expect(tester.widget<OutlinedButton>(action).onPressed, isNull);
+    await tester.tap(action, warnIfMissed: false);
     await tester.pumpAndSettle();
     expect(repository.writes, isEmpty);
-    expect(find.text('Connect this chat before compacting.'), findsOneWidget);
-    expect(tester.widget<FilledButton>(action).onPressed, isNull);
+    expect(
+      find.text('Showing cached data until the connection recovers.'),
+      findsOneWidget,
+    );
     await _closeApp(tester, model);
   });
 
@@ -246,16 +217,14 @@ void main() {
     final model = await _openPanel(tester, repository);
     await tester.tap(action);
     await tester.pumpAndSettle();
-    await tester.tap(confirm);
-    await tester.pumpAndSettle();
     repository.outcome.complete(OutcomeKind.unknown);
     await tester.pumpAndSettle();
-    expect(find.text('Compaction requested.'), findsNothing);
+    expect(find.text('Context compaction submitted'), findsNothing);
     expect(
       find.textContaining('verify any submission on the computer'),
       findsOneWidget,
     );
-    expect(tester.widget<FilledButton>(action).onPressed, isNull);
+    expect(tester.widget<OutlinedButton>(action).onPressed, isNull);
     expect(repository.writes, hasLength(1));
     await _closeApp(tester, model);
   });
@@ -274,18 +243,18 @@ void main() {
       locale: 'zh',
       size: const Size(320, 640),
     );
-    expect(find.text('最近一次模型输入'), findsOneWidget);
-    expect(find.text('23.9%'), findsNothing);
+    expect(find.text('最近一次模型输入 · 209,675'), findsOneWidget);
+    expect(find.textContaining('23.9%'), findsNothing);
     expect(
       tester
-          .widget<FilledButton>(find.widgetWithText(FilledButton, '压缩上下文'))
+          .widget<OutlinedButton>(find.widgetWithText(OutlinedButton, '压缩上下文'))
           .onPressed,
       isNotNull,
     );
     tester.view.viewInsets = const FakeViewPadding(bottom: 350);
     addTearDown(tester.view.resetViewInsets);
     await tester.pumpAndSettle();
-    final compact = find.widgetWithText(FilledButton, '压缩上下文');
+    final compact = find.widgetWithText(OutlinedButton, '压缩上下文');
     await tester.ensureVisible(compact);
     await tester.pumpAndSettle();
     expect(compact.hitTestable(), findsOneWidget);

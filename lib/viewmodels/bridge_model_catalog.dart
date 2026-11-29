@@ -41,6 +41,11 @@ extension BridgeModelCatalog on BridgeViewModel {
     return _modelCatalogs[_modelCatalogKey(target)]?.value;
   }
 
+  DateTime? modelCatalogReadTime(SessionSnapshot target) {
+    _checkModelCatalog(target, _connectionGeneration);
+    return _modelCatalogs[_modelCatalogKey(target)]?.loadedAt;
+  }
+
   Future<Map<String, dynamic>> loadModelCatalog(
     SessionSnapshot target, {
     bool refresh = false,
@@ -63,6 +68,11 @@ extension BridgeModelCatalog on BridgeViewModel {
           _checkModelCatalog(target, connection);
           entry.value = value;
           entry.loadedAt = DateTime.now();
+          if (target.session.provider != Provider.codex &&
+              value['usageSummary'] is Map &&
+              selected == target.session) {
+            _notify();
+          }
           return value;
         })
         .whenComplete(() => entry.pending = null);

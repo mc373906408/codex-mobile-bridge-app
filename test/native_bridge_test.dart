@@ -73,6 +73,8 @@ void main() {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       const sid = '11111111-1111-4111-8111-111111111111';
       var sends = 0, stops = 0;
+      var running = false, unknownStop = false;
+      Completer<void>? heldSend, sendArrived;
       final handler = server.listen((request) async {
         try {
           final path = request.uri.path;
@@ -123,9 +125,9 @@ void main() {
                 'title': 'Synthetic chat',
                 'cwd': '/test',
                 'connected': true,
-                'status': 'idle',
+                'status': running ? 'active' : 'idle',
                 'draftAccountIdentity': 'smoke-account',
-                'access': {'canSend': true},
+                'access': {'canSend': true, 'canInterrupt': true},
                 'requests': [],
               },
             };
@@ -134,10 +136,15 @@ void main() {
             expect(request.headers.value('x-csrf-token'), 'test-only-csrf');
             expect(request.headers.contentLength, utf8.encode(body).length);
             expect((jsonDecode(body) as Map)['text'], 'Synthetic message');
+            if (heldSend != null) {
+              running = true;
+              sendArrived!.complete();
+              await heldSend.future;
+            }
             result = {'status': 'unknown'};
           } else if (path.endsWith('/stop')) {
             stops++;
-            result = {'ok': true};
+            result = unknownStop ? {'status': 'unknown'} : {'ok': true};
           } else if (path.endsWith('/poll')) {
             await Future<void>.delayed(const Duration(milliseconds: 100));
             result = {'state': null};
@@ -262,6 +269,15 @@ void main() {
         )).single.id,
         operation,
       );
+      expect(
+        jsonDecode(
+          (await database.pending(
+            session: session,
+            account: current.accountIdentity,
+          )).single.display,
+        )['text'],
+        'Synthetic message',
+      );
       await database.markReviewed(
         session: session,
         account: current.accountIdentity,
@@ -274,6 +290,75 @@ void main() {
           account: current.accountIdentity,
         ),
         isEmpty,
+      );
+      // The send has reached the gateway, but its response is still pending.
+      // A fresh verified stop must use its independent lane, and an unknown
+      // stop must remain durable without replaying on the next tap.
+      heldSend = Completer<void>();
+      sendArrived = Completer<void>();
+      final delayedSend = client.send(
+        session: session,
+        token: current.controlToken,
+        id: newId(),
+        text: 'Synthetic message',
+        attachments: [],
+        steer: false,
+      );
+      await sendArrived.future.timeout(const Duration(seconds: 5));
+      final active = await client.snapshot(session: session);
+      expect(active.running, isTrue);
+      unknownStop = true;
+      final stopId = newId();
+      try {
+        final stopped = await client
+            .stop(session: session, token: active.controlToken, id: stopId)
+            .timeout(const Duration(seconds: 3));
+        expect(stopped.kind, OutcomeKind.unknown);
+        expect(heldSend.isCompleted, isFalse);
+        final repeated = await client.stop(
+          session: session,
+          token: active.controlToken,
+          id: stopId,
+        );
+        expect(repeated.kind, OutcomeKind.unknown);
+        expect(stops, 1);
+      } finally {
+        heldSend.complete();
+      }
+      expect((await delayedSend).kind, OutcomeKind.unknown);
+      expect(sends, 2);
+      final unresolved = await database.pending(
+        session: session,
+        account: active.accountIdentity,
+      );
+      expect(
+        unresolved.map((operation) => operation.action),
+        unorderedEquals(['send', 'stop']),
+      );
+      await client.pause();
+      await database.unlinkComputer(id: computer.id, eraseArchive: false);
+      expect(await database.computers(), isEmpty);
+      expect(
+        (await database.draft(
+          session: session,
+          account: current.accountIdentity,
+        )).text,
+        'Synthetic draft',
+      );
+      expect(
+        (await database.pending(
+          session: session,
+          account: active.accountIdentity,
+        )).map((operation) => operation.id),
+        unorderedEquals(unresolved.map((operation) => operation.id)),
+      );
+      await database.unlinkComputer(id: computer.id, eraseArchive: true);
+      expect(
+        (await database.pending(
+          session: session,
+          account: active.accountIdentity,
+        )).length,
+        2,
       );
     },
     timeout: const Timeout(Duration(minutes: 2)),

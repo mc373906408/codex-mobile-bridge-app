@@ -47,6 +47,7 @@ class CatalogRepository extends FakeRepository {
   String account = 'account-a', identity = 'catalog-a';
   Completer<String>? waiting;
   Object? failure;
+  bool fastCatalog = false;
   Map<String, dynamic>? saved;
   final refreshes = <bool>[];
   CatalogRepository() {
@@ -55,7 +56,10 @@ class CatalogRepository extends FakeRepository {
       return snapshotFor(
         session,
         account: account,
-        metadata: jsonEncode({'modelCatalogIdentity': identity}),
+        metadata: jsonEncode({
+          'modelCatalogIdentity': identity,
+          if (fastCatalog) ...{'provider': 'openai', 'serviceTier': 'priority'},
+        }),
       );
     };
   }
@@ -71,7 +75,12 @@ class CatalogRepository extends FakeRepository {
     catalogReads++;
     refreshes.add(parameters['refresh'] == true);
     if (failure != null) throw failure!;
-    return waiting?.future ?? jsonEncode(catalog(identity: identity));
+    final data = catalog(identity: identity);
+    if (fastCatalog) {
+      data['fastMode'] = {'allowed': true, 'provider': 'openai'};
+      data['models'][0]['fastTier'] = 'priority';
+    }
+    return waiting?.future ?? jsonEncode(data);
   }
 
   @override
@@ -215,6 +224,59 @@ void main() {
     )..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();
   });
 
+  testWidgets(
+    'Fast mode is only written by Apply and unsupported models omit it',
+    (tester) async {
+      final repository = CatalogRepository()..fastCatalog = true;
+      final model = await connected(repository);
+      await model.loadModelCatalog(model.snapshot!);
+      await mountDialog(tester, model);
+      expect(
+        tester.widget<BridgeSwitch>(find.byType(BridgeSwitch)).value,
+        isTrue,
+      );
+      await tester.tap(find.byType(BridgeSwitch));
+      await tester.pumpAndSettle();
+      expect(repository.saved, isNull);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(repository.saved, isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await mountDialog(tester, model);
+      expect(
+        tester.widget<BridgeSwitch>(find.byType(BridgeSwitch)).value,
+        isTrue,
+      );
+      await tester.tap(find.byType(BridgeSwitch));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const Key('apply-model')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('apply-model')));
+      await tester.pumpAndSettle();
+      expect(repository.saved, {
+        'model': 'model-a',
+        'effort': 'high',
+        'fastMode': false,
+      });
+      repository.saved = null;
+      await tester.pumpWidget(const SizedBox.shrink());
+      await mountDialog(tester, model);
+      await tester.tap(find.byType(BridgeSwitch));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('GPT-6.1 Sol · agent'));
+      await tester.pumpAndSettle();
+      expect(find.byType(BridgeSwitch), findsNothing);
+      await tester.ensureVisible(find.byKey(const Key('apply-model')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('apply-model')));
+      await tester.pumpAndSettle();
+      expect(repository.saved, {'model': 'model-b', 'effort': 'high'});
+      await tester.pumpWidget(const SizedBox.shrink());
+      model.dispose();
+      await tester.pump();
+    },
+  );
+
   for (final theme in ['light', 'dark']) {
     testWidgets(
       'web model settings $theme golden and applies selected capability',
@@ -265,7 +327,11 @@ void main() {
           await model.loadModelCatalog(model.snapshot!);
           await mountDialog(tester, model, language: language);
           expect(tester.takeException(), isNull);
-          final apply = tester.getRect(find.byKey(const Key('apply-model')));
+          final applyButton = find.byKey(const Key('apply-model'));
+          await tester.ensureVisible(applyButton);
+          await tester.pumpAndSettle();
+          expect(applyButton.hitTestable(), findsOneWidget);
+          final apply = tester.getRect(applyButton);
           expect(apply.bottom, lessThanOrEqualTo(size.height - 140));
           await tester.pumpWidget(const SizedBox.shrink());
           model.dispose();

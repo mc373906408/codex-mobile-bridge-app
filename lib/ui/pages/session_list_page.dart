@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
@@ -5,11 +7,14 @@ import '../../data/bridge_repository.dart';
 import '../../data/session_time.dart';
 import '../../l10n/strings.dart';
 import '../dialogs.dart';
+import '../provider_name.dart';
 import 'session_environment_notice.dart';
 import 'session_list_header.dart';
 import 'session_list_tile.dart';
+import 'client_list_swipe.dart';
 import '../business/session_actions.dart';
 import '../business/common.dart';
+import '../design/viewport_panel_anchor.dart';
 
 const _otherChatsGroup = '__other_chats__';
 const _pinnedChatsSection = '__pinned_chats__';
@@ -23,6 +28,7 @@ class SessionListPage extends StatelessWidget {
     required this.onInbox,
     required this.onCancelConnection,
     this.inboxUnreadCount,
+    this.menu,
   });
 
   final BridgeViewModel model;
@@ -30,33 +36,133 @@ class SessionListPage extends StatelessWidget {
   final VoidCallback onInbox;
   final VoidCallback onCancelConnection;
   final int? inboxUnreadCount;
+  final Widget? menu;
 
   bool get _canInteract => model.authenticated && !model.busy;
   String get _computerName => model.computerName(model.computer!);
 
   @override
-  Widget build(BuildContext context) => RefreshIndicator(
-    onRefresh: model.refreshSessions,
-    notificationPredicate: (notification) =>
-        model.authenticated && defaultScrollNotificationPredicate(notification),
-    child: CustomScrollView(
-      key: PageStorageKey(('session-list', model.computer?.id, model.provider)),
-      physics: const AlwaysScrollableScrollPhysics(),
-      slivers: [
-        SliverToBoxAdapter(
-          child: SizedBox(height: MediaQuery.paddingOf(context).top),
+  Widget build(BuildContext context) => Material(
+    color: Theme.of(context).colorScheme.surfaceContainerLow,
+    child: Column(
+      children: [
+        SizedBox(height: MediaQuery.paddingOf(context).top),
+        _heading(context),
+        Expanded(
+          child: ClientListSwipe(
+            model: model,
+            child: RefreshIndicator(
+              onRefresh: model.refreshSessions,
+              notificationPredicate: (notification) =>
+                  model.authenticated &&
+                  defaultScrollNotificationPredicate(notification),
+              child: CustomScrollView(
+                key: PageStorageKey((
+                  'session-list',
+                  model.computer?.id,
+                  model.provider,
+                )),
+                physics: const AlwaysScrollableScrollPhysics(),
+                slivers: [
+                  if (model.sessions.isEmpty)
+                    SliverToBoxAdapter(child: _empty(context))
+                  else
+                    _rows(context),
+                  if (menu == null &&
+                      model.computer?.connectionType == ConnectionType.direct)
+                    SliverToBoxAdapter(child: _disconnect(context)),
+                  SliverToBoxAdapter(
+                    child: SizedBox(height: menu == null ? 120 : 8),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ),
-        SliverToBoxAdapter(child: _heading(context)),
-        if (model.sessions.isEmpty)
-          SliverToBoxAdapter(child: _empty(context))
-        else
-          _rows(context),
-        if (model.computer?.connectionType == ConnectionType.direct)
-          SliverToBoxAdapter(child: _disconnect(context)),
-        const SliverToBoxAdapter(child: SizedBox(height: 120)),
+        if (menu != null &&
+            model.authenticated &&
+            model.clientNavigationPreference('dock'))
+          ViewportPanelAnchor(
+            kind: ViewportPanelObstacle.clientNavigation,
+            child: _clientDock(context),
+          ),
       ],
     ),
   );
+
+  Widget _clientDock(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final clients = model.clients
+        .where(
+          (client) =>
+              client.enabled &&
+              model.clientNavigationPreference(
+                'switch:${model.clientNavigationKey(client)}',
+              ),
+        )
+        .toList();
+    if (clients.isEmpty) return const SizedBox.shrink();
+    return SafeArea(
+      top: false,
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 16),
+        decoration: BoxDecoration(
+          border: Border(top: BorderSide(color: colors.outlineVariant)),
+        ),
+        child: LayoutBuilder(
+          builder: (context, bounds) => SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final client in clients)
+                  SizedBox(
+                    width: bounds.maxWidth / clients.length.clamp(1, 4),
+                    child: TextButton(
+                      key: ValueKey((
+                        'client-dock',
+                        client.provider,
+                        client.entry,
+                      )),
+                      onPressed: _canInteract
+                          ? () => model.selectClient(client)
+                          : null,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        spacing: 4,
+                        children: [
+                          Image.asset(
+                            'assets/client-icons/${client.provider.name}.png',
+                            width: 20,
+                            height: 20,
+                            errorBuilder: (_, _, _) =>
+                                const Icon(Icons.apps, size: 20),
+                          ),
+                          Text(
+                            client.name.isNotEmpty
+                                ? client.name
+                                : providerName(client.provider),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight:
+                                  client.provider == model.provider &&
+                                      client.entry == model.entry
+                                  ? FontWeight.w700
+                                  : FontWeight.w400,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 
   Widget _heading(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -67,6 +173,7 @@ class SessionListPage extends StatelessWidget {
         onInbox: onInbox,
         onCancelConnection: onCancelConnection,
         inboxUnreadCount: inboxUnreadCount,
+        menu: menu,
       ),
       if (model.environmentIssues.isNotEmpty)
         SessionEnvironmentNotice(
@@ -135,11 +242,26 @@ class SessionListPage extends StatelessWidget {
     final metadata = {
       for (final row in rows) row.session: decodeSessionMetadata(row.metadata),
     };
-    String projectKey(SessionSummary row) =>
-        metadata[row.session]?['projectKey']?.toString() ??
-        '${row.session.environment}|${row.cwd.isEmpty ? 'unassigned' : row.cwd}';
+    String projectKey(SessionSummary row) {
+      final data = metadata[row.session]!;
+      if (row.session.provider == Provider.codex) {
+        final key = data['projectKey'];
+        return key is String && key.isNotEmpty
+            ? key
+            : '${row.session.environment}|${row.cwd.isEmpty ? 'unassigned' : row.cwd}';
+      }
+      final explicit = data.containsKey('projectId');
+      return jsonEncode([
+        row.session.environment,
+        if (explicit || data['sectionId'] != null) row.backend else '',
+        explicit ? data['projectId'] ?? '__unassigned__' : row.cwd,
+        data['sectionId'] ?? '',
+      ]);
+    }
+
     bool unassigned(SessionSummary row) {
-      return projectKey(row) == '${row.session.environment}|unassigned';
+      return row.session.provider == Provider.codex &&
+          projectKey(row) == '${row.session.environment}|unassigned';
     }
 
     double recency(SessionSummary row) =>
@@ -165,11 +287,37 @@ class SessionListPage extends StatelessWidget {
         if (unassignedOrder != 0) return unassignedOrder;
         return compareRecent(left, right);
       }
-      if (left.pinned != right.pinned) return left.pinned ? -1 : 1;
+      if (model.isSessionPinned(left) != model.isSessionPinned(right)) {
+        return model.isSessionPinned(left) ? -1 : 1;
+      }
       return compareRecent(left, right);
     });
-    String groupName(SessionSummary row) =>
-        metadata[row.session]?['projectName']?.toString() ?? row.cwd;
+    String groupName(SessionSummary row) {
+      final data = metadata[row.session]!;
+      final name = textValue(data['projectName']).trim();
+      if (row.session.provider == Provider.codex) {
+        if (data['projectKey'] == null && name.isEmpty) return row.cwd;
+        return [
+          name.isEmpty ? words(context, '未归类', 'Unassigned') : name,
+          row.session.environment == 'local'
+              ? words(context, '此电脑', 'This computer')
+              : (row.environmentLabel.isEmpty
+                    ? row.session.environment
+                    : row.environmentLabel),
+        ].join(' · ');
+      }
+      return [
+        if (data['runtime'] == 'wsl')
+          row.environmentLabel.isEmpty
+              ? row.session.environment
+              : row.environmentLabel,
+        if (data.containsKey('projectId'))
+          name.isEmpty ? words(context, '未分配项目', 'Unassigned project') : name
+        else
+          name.isNotEmpty ? name : row.cwd,
+        textValue(data['sectionName']),
+      ].where((part) => part.isNotEmpty).join(' · ');
+    }
 
     final items =
         <
@@ -198,8 +346,8 @@ class SessionListPage extends StatelessWidget {
         }
       }
     } else {
-      final pinned = rows.where((row) => row.pinned).toList();
-      final recent = rows.where((row) => !row.pinned).toList();
+      final pinned = rows.where(model.isSessionPinned).toList();
+      final recent = rows.where((row) => !model.isSessionPinned(row)).toList();
       if (pinned.isNotEmpty) {
         items.add((
           project: null,
@@ -285,18 +433,26 @@ class SessionListPage extends StatelessWidget {
         final row = item.session!;
         return Column(
           children: [
-            SessionListTile(
-              row: row,
-              computerName: _computerName,
-              selected: row.session == model.selected,
-              read: model.isSessionRead(row.session),
-              activity: model.sessionActivity(row.session),
-              messageTime: model.lastMessageTime(row),
-              updateTime: sessionUpdateTime(row, metadata[row.session]!),
-              onTap: _canInteract ? () => model.openListedSession(row) : null,
-              onMenu: _canInteract
-                  ? () => sessionActions(context, model, row.session, row: row)
-                  : null,
+            Builder(
+              builder: (anchorContext) => SessionListTile(
+                row: row,
+                computerName: _computerName,
+                selected: row.session == model.selected,
+                read: model.isSessionRead(row.session),
+                pinned: model.isSessionPinned(row),
+                activity: model.sessionActivity(row.session),
+                userInputTime: model.lastUserInputTime(row),
+                onTap: _canInteract ? () => model.openListedSession(row) : null,
+                onMenu: _canInteract
+                    ? () => sessionActions(
+                        context,
+                        model,
+                        row.session,
+                        row: row,
+                        anchorContext: anchorContext,
+                      )
+                    : null,
+              ),
             ),
           ],
         );

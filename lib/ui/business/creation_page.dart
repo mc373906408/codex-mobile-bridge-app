@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import '../../data/bridge_repository.dart';
 import 'common.dart';
 import '../design/selection_controls.dart';
+import '../design/bridge_picker.dart';
+import '../provider_name.dart';
 
 Future<void> openCreationDialog(
   BuildContext context,
@@ -15,6 +17,7 @@ Future<void> openCreationDialog(
   try {
     await showDialog<void>(
       context: context,
+      barrierColor: const Color(0x660c1626),
       builder: (_) => CreationDialog(scope: scope),
     );
   } finally {
@@ -37,7 +40,7 @@ class _CreationState extends State<CreationDialog> {
   Json? projects, catalog;
   String projectKey = '', environment = '', modelId = '', effort = '';
   Object? error;
-  bool loading = true, saving = false;
+  bool loading = true, saving = false, showLocation = false;
   int revision = 0;
   GatewayBusiness get scope => widget.scope;
   bool get codex => scope.provider == Provider.codex;
@@ -252,7 +255,7 @@ class _CreationState extends State<CreationDialog> {
   };
 
   Future<void> create() async {
-    if (saving || loading || project.isEmpty || title.text.trim().isEmpty) {
+    if (saving || loading || project.isEmpty) {
       return;
     }
     final requiresMessage =
@@ -357,41 +360,136 @@ class _CreationState extends State<CreationDialog> {
     }
   }
 
+  String kindOf(Json row) =>
+      textValue(row['type'] ?? row['surface'] ?? 'desktop');
+  void selectEnvironment(String value) {
+    setState(() {
+      environment = value;
+      projectKey = textValue(
+        jsonRows(projects?['projects'])
+            .where((row) => row['environment'] == value)
+            .firstOrNull?['key'],
+      );
+    });
+    loadModels();
+  }
+
   @override
   Widget build(BuildContext context) {
+    final environments = jsonRows(projects?['environments']);
+    final kind = kindOf(env);
+    final choices = environments
+        .where((row) => !codex || kindOf(row) == kind)
+        .toList();
     final rows = jsonRows(projects?['projects'])
         .where((r) => environment.isEmpty || r['environment'] == environment)
         .toList();
     final models = jsonRows(catalog?['models']);
     final efforts = (selectedModel['efforts'] as List? ?? []).cast<String>();
-    return AlertDialog(
-      title: Text(words(context, '新聊天', 'New chat')),
-      content: SizedBox(
+    return BridgePicker(
+      title: words(context, '新建聊天', 'New chat'),
+      padding: 24,
+      maxHeight: MediaQuery.sizeOf(context).height - 28,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 17, vertical: 14),
+      actionsSpacing: 30,
+      subtitle: codex
+          ? switch (kind) {
+              'desktop' => 'Codex App',
+              'cli' => 'Codex CLI',
+              'wsl' => 'WSL',
+              _ => kind,
+            }
+          : providerName(scope.provider),
+      actions: [
+        TextButton(
+          style: TextButton.styleFrom(
+            minimumSize: const Size(0, 41),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            foregroundColor: Theme.of(context).colorScheme.primary,
+            textStyle: TextStyle(
+              fontFamily: Theme.of(context).textTheme.bodyMedium?.fontFamily,
+              fontSize: 12,
+            ),
+          ),
+          onPressed: saving ? null : () => Navigator.pop(context),
+          child: Text(words(context, '取消', 'Cancel')),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            minimumSize: Size(
+              MediaQuery.sizeOf(context).width <= 380 ? 0 : 132,
+              41,
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            textStyle: TextStyle(
+              fontFamily: Theme.of(context).textTheme.bodyMedium?.fontFamily,
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+            ),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(9),
+            ),
+          ),
+          onPressed: saving || loading ? null : create,
+          child: Text(words(context, '创建并打开', 'Create and open')),
+        ),
+      ],
+      child: SizedBox(
         width: 480,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (loading || saving) const LinearProgressIndicator(),
-              for (final operation in jsonRows(
-                projects?['pendingProjectOperations'],
-              ))
-                TextButton(
-                  onPressed: saving
-                      ? null
-                      : () => reviewProjectOperation(operation),
-                  child: Text(projectReviewLabel(operation)),
-                ),
-              if (jsonRows(projects?['environments']).isNotEmpty)
-                DropdownButtonFormField<String>(
-                  key: ValueKey('env-$environment'),
-                  initialValue: environment.isEmpty ? null : environment,
-                  isExpanded: true,
-                  decoration: InputDecoration(
-                    labelText: words(context, '执行环境', 'Environment'),
-                  ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (loading || saving) const LinearProgressIndicator(),
+            for (final operation in jsonRows(
+              projects?['pendingProjectOperations'],
+            ))
+              TextButton(
+                onPressed: saving
+                    ? null
+                    : () => reviewProjectOperation(operation),
+                child: Text(projectReviewLabel(operation)),
+              ),
+            if (codex && environments.isNotEmpty) ...[
+              _CreationField(
+                label: words(context, '会话类型', 'Conversation type'),
+                child: _CreationSelect(
+                  value: kind,
                   items: [
-                    for (final row in jsonRows(projects?['environments']))
+                    for (final type in environments.map(kindOf).toSet())
+                      DropdownMenuItem(
+                        value: type,
+                        child: Text(switch (type) {
+                          'desktop' => 'Codex App',
+                          'cli' => 'Codex CLI',
+                          'wsl' => 'WSL',
+                          _ => type,
+                        }),
+                      ),
+                  ],
+                  onChanged: saving
+                      ? null
+                      : (value) => selectEnvironment(
+                          textValue(
+                            environments.firstWhere(
+                              (row) => kindOf(row) == value,
+                            )['key'],
+                          ),
+                        ),
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
+            if (choices.length > 1 || !codex && choices.isNotEmpty) ...[
+              _CreationField(
+                label: words(context, '运行环境', 'Runtime environment'),
+                child: _CreationSelect(
+                  value: choices.any((row) => row['key'] == environment)
+                      ? environment
+                      : null,
+                  items: [
+                    for (final row in choices)
                       DropdownMenuItem(
                         value: textValue(row['key']),
                         child: Text(
@@ -400,158 +498,321 @@ class _CreationState extends State<CreationDialog> {
                         ),
                       ),
                   ],
-                  onChanged: saving
-                      ? null
-                      : (v) {
-                          setState(() {
-                            environment = v!;
-                            projectKey =
-                                jsonRows(projects?['projects'])
-                                    .where(
-                                      (r) => r['environment'] == environment,
-                                    )
-                                    .firstOrNull?['key']
-                                    ?.toString() ??
-                                '';
-                          });
-                          loadModels();
-                        },
+                  onChanged: saving ? null : (v) => selectEnvironment(v!),
                 ),
+              ),
               const SizedBox(height: 16),
-              DropdownButtonFormField<String>(
-                key: ValueKey('project-$projectKey'),
-                initialValue: rows.any((r) => r['key'] == projectKey)
-                    ? projectKey
-                    : null,
-                isExpanded: true,
-                decoration: InputDecoration(
-                  labelText: words(context, '项目', 'Project'),
+            ],
+            Material(
+              color: Theme.of(context).colorScheme.primaryContainer,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: BorderSide(
+                  color: Theme.of(context).colorScheme.outlineVariant,
                 ),
-                items: [
-                  for (final row in rows)
-                    DropdownMenuItem(
-                      value: textValue(row['key']),
-                      child: Text(
-                        row['independent'] == true
-                            ? words(context, '不选择项目', 'No project')
-                            : textValue(row['name'] ?? row['key']),
-                        overflow: TextOverflow.ellipsis,
+              ),
+              child: Padding(
+                padding: EdgeInsets.all(
+                  MediaQuery.sizeOf(context).width <= 380 ? 12 : 16,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _CreationField(
+                      label: words(context, '项目', 'Projects'),
+                      child: _CreationSelect(
+                        value: rows.any((r) => r['key'] == projectKey)
+                            ? projectKey
+                            : null,
+                        items: [
+                          for (final row in rows)
+                            DropdownMenuItem(
+                              value: textValue(row['key']),
+                              child: Text(
+                                row['independent'] == true
+                                    ? words(context, '不选择项目', 'No project')
+                                    : textValue(row['name'] ?? row['key']),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                        ],
+                        onChanged: saving
+                            ? null
+                            : (v) {
+                                setState(() => projectKey = v!);
+                                loadModels();
+                              },
                       ),
                     ),
-                ],
+                    if (textValue(project['cwd']).isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Semantics(
+                        expanded: showLocation,
+                        button: true,
+                        child: InkWell(
+                          onTap: () =>
+                              setState(() => showLocation = !showLocation),
+                          child: Row(
+                            children: [
+                              Icon(
+                                showLocation
+                                    ? Icons.arrow_drop_down
+                                    : Icons.arrow_right,
+                                size: 13,
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onSurfaceVariant,
+                              ),
+                              Expanded(
+                                child: Text(
+                                  textValue(project['cwd'])
+                                      .split(RegExp(r'[/\\]'))
+                                      .where((part) => part.isNotEmpty)
+                                      .toList()
+                                      .reversed
+                                      .take(2)
+                                      .toList()
+                                      .reversed
+                                      .join(' / '),
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    height: 1.5,
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      if (showLocation)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: SelectableText(
+                            textValue(project['cwd']),
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontFamily: 'PlexMono',
+                            ),
+                          ),
+                        ),
+                    ],
+                    if ((env['canBrowse'] == true ||
+                            projects?['browseDirectories'] == true) &&
+                        env.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 7),
+                        child: Align(
+                          alignment: Alignment.topLeft,
+                          heightFactor: 32 / 36,
+                          child: TextButton.icon(
+                            style: TextButton.styleFrom(
+                              alignment: Alignment.centerLeft,
+                              padding: EdgeInsets.zero,
+                              minimumSize: const Size(0, 36),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              foregroundColor: Theme.of(context)
+                                  .colorScheme
+                                  .primary,
+                              textStyle: Theme.of(context).textTheme.bodyMedium
+                                  ?.copyWith(fontSize: 12),
+                            ),
+                            onPressed: saving ? null : browse,
+                            icon: const Icon(Icons.folder_open, size: 17),
+                            label: Text(
+                              words(
+                                context,
+                                projectKey.isEmpty ? '选择目录' : '更换目录',
+                                projectKey.isEmpty
+                                    ? 'Choose directory'
+                                    : 'Change directory',
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            if (projects?['createModels'] == true) ...[
+              const SizedBox(height: 16),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text(words(context, '模型', 'Model')),
+              ),
+              const SizedBox(height: 9),
+              BridgeOptionList(
+                options: {
+                  for (final row in models)
+                    textValue(row['id']): textValue(row['name'] ?? row['id']),
+                  if (caps['manualModels'] == true)
+                    '__manual__': words(context, '自定义模型…', 'Custom model…'),
+                },
+                value: modelId,
                 onChanged: saving
                     ? null
-                    : (v) {
-                        setState(() => projectKey = v!);
-                        loadModels();
-                      },
+                    : (value) => setState(() {
+                        modelId = value;
+                        effort = textValue(selectedModel['defaultEffort']);
+                      }),
               ),
-              if (env['canBrowse'] != false && env.isNotEmpty)
-                TextButton.icon(
-                  onPressed: saving ? null : browse,
-                  icon: const Icon(Icons.folder_open),
-                  label: Text(
-                    words(
-                      context,
-                      '浏览并登记目录',
-                      'Browse and register a directory',
-                    ),
+              if (modelId == '__manual__')
+                TextField(
+                  controller: manualModel,
+                  maxLength: 300,
+                  decoration: InputDecoration(
+                    labelText: words(context, '模型名称', 'Model name'),
                   ),
                 ),
-              if (projects?['createModels'] == true) ...[
+              if (efforts.isNotEmpty || caps['manualEffort'] == true) ...[
                 const SizedBox(height: 16),
                 Align(
                   alignment: Alignment.centerLeft,
-                  child: Text(words(context, '模型', 'Model')),
+                  child: Text(words(context, '思考强度', 'Reasoning effort')),
                 ),
                 const SizedBox(height: 9),
-                BridgeOptionList(
+                BridgeChoiceGrid(
                   options: {
-                    for (final row in models)
-                      textValue(row['id']): textValue(row['name'] ?? row['id']),
-                    if (caps['manualModels'] == true)
-                      '__manual__': words(context, '自定义模型…', 'Custom model…'),
+                    for (final value in efforts)
+                      value: reasoningLabel(context, value),
+                    if (caps['manualEffort'] == true)
+                      '__manual__': words(context, '自定义', 'Custom'),
                   },
-                  value: modelId,
+                  value: effort,
                   onChanged: saving
                       ? null
-                      : (value) => setState(() {
-                          modelId = value;
-                          effort = textValue(selectedModel['defaultEffort']);
-                        }),
-                ),
-                if (modelId == '__manual__')
-                  TextField(
-                    controller: manualModel,
-                    maxLength: 300,
-                    decoration: InputDecoration(
-                      labelText: words(context, '模型名称', 'Model name'),
-                    ),
-                  ),
-                if (efforts.isNotEmpty || caps['manualEffort'] == true) ...[
-                  const SizedBox(height: 16),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(words(context, '思考强度', 'Reasoning effort')),
-                  ),
-                  const SizedBox(height: 9),
-                  BridgeChoiceGrid(
-                    options: {
-                      for (final value in efforts)
-                        value: reasoningLabel(context, value),
-                      if (caps['manualEffort'] == true)
-                        '__manual__': words(context, '自定义', 'Custom'),
-                    },
-                    value: effort,
-                    onChanged: saving
-                        ? null
-                        : (value) => setState(() => effort = value),
-                  ),
-                ],
-                if (effort == '__manual__')
-                  TextField(controller: manualEffort, maxLength: 64),
-                TextButton(
-                  onPressed: loading || saving
-                      ? null
-                      : () => loadModels(refresh: true),
-                  child: Text(words(context, '刷新模型', 'Refresh models')),
+                      : (value) => setState(() => effort = value),
                 ),
               ],
-              const SizedBox(height: 16),
-              TextField(
+              if (effort == '__manual__')
+                TextField(controller: manualEffort, maxLength: 64),
+              TextButton(
+                onPressed: loading || saving
+                    ? null
+                    : () => loadModels(refresh: true),
+                child: Text(words(context, '刷新模型', 'Refresh models')),
+              ),
+            ],
+            const SizedBox(height: 18),
+            _CreationField(
+              label: words(context, '聊天名称', 'Chat name'),
+              child: TextField(
                 controller: title,
                 maxLength: 120,
+                style: const TextStyle(
+                  fontSize: 16,
+                  height: 1.45,
+                  letterSpacing: 0,
+                ),
+                decoration:
+                    bridgeFieldDecoration(
+                      context,
+                      hint: words(
+                        context,
+                        '留空将由Agent自行命名',
+                        'Leave blank to let the agent name the chat',
+                      ),
+                    ).copyWith(
+                      hintStyle: const TextStyle(
+                        fontSize: 16,
+                        color: Color(0xffa0a1a4),
+                        letterSpacing: 0,
+                      ),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 13,
+                        vertical: 12,
+                      ),
+                    ),
+              ),
+            ),
+            if (!codex) ...[
+              const SizedBox(height: 16),
+              TextField(
+                controller: message,
+                minLines: 2,
+                maxLines: 5,
+                maxLength: 100000,
                 decoration: InputDecoration(
-                  labelText: words(context, '聊天名称', 'Title'),
+                  labelText: words(context, '首条消息', 'First message'),
                 ),
               ),
-              if (!codex) ...[
-                const SizedBox(height: 16),
-                TextField(
-                  controller: message,
-                  minLines: 2,
-                  maxLines: 5,
-                  maxLength: 100000,
-                  decoration: InputDecoration(
-                    labelText: words(context, '首条消息', 'Opening message'),
-                  ),
-                ),
-              ],
-              if (error != null) SelectableText(businessError(context, error)),
             ],
+            if (error != null) SelectableText(businessError(context, error)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CreationField extends StatelessWidget {
+  const _CreationField({required this.label, required this.child});
+
+  final String label;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    spacing: 7,
+    children: [
+      Text(
+        label,
+        style: TextStyle(
+          fontSize: 12,
+          height: 15 / 12,
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
+      ),
+      child,
+    ],
+  );
+}
+
+class _CreationSelect extends StatelessWidget {
+  const _CreationSelect({
+    required this.value,
+    required this.items,
+    required this.onChanged,
+  });
+
+  final String? value;
+  final List<DropdownMenuItem<String>> items;
+  final ValueChanged<String?>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      height: MediaQuery.textScalerOf(context).scale(16) + 7,
+      decoration: BoxDecoration(
+        color: colors.surface,
+        border: Border.all(color: colors.outlineVariant),
+        borderRadius: BorderRadius.circular(5),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
+        child: DropdownButtonHideUnderline(
+          child: DropdownButton<String>(
+            isDense: true,
+            isExpanded: true,
+            style: TextStyle(
+              color: colors.onSurface,
+              fontFamily: Theme.of(context).textTheme.bodyMedium?.fontFamily,
+              fontSize: 16,
+              height: 1.25,
+              letterSpacing: 0,
+            ),
+            icon: Icon(Icons.unfold_more, color: colors.onSurface, size: 18),
+            value: value,
+            items: items,
+            onChanged: onChanged,
           ),
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: saving ? null : () => Navigator.pop(context),
-          child: Text(words(context, '取消', 'Cancel')),
-        ),
-        FilledButton(
-          onPressed: saving || loading ? null : create,
-          child: Text(words(context, '创建', 'Create')),
-        ),
-      ],
     );
   }
 }

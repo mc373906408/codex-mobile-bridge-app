@@ -7,7 +7,7 @@ import 'package:flutter/services.dart';
 
 const bridgeChoiceMenuItemHeight = 52.0;
 
-/// Web-client layout tokens; navigation and tools retain native glass material.
+/// Shared Bridge colors and controls; platform-only surfaces remain native.
 ThemeData bridgeTheme(Brightness brightness) {
   final dark = brightness == Brightness.dark;
   final blue = dark ? const Color(0xFF91A4FF) : const Color(0xFF4664ED);
@@ -252,10 +252,12 @@ class BridgeVisualEnvironment extends InheritedWidget {
     super.key,
     required this.reduceTransparency,
     this.nativeGlass = false,
+    this.flatSharedPages = false,
     required super.child,
   });
   final bool reduceTransparency;
   final bool nativeGlass;
+  final bool flatSharedPages;
   static bool usesNativeGlass(BuildContext context) =>
       context
           .dependOnInheritedWidgetOfExactType<BridgeVisualEnvironment>()
@@ -268,10 +270,16 @@ class BridgeVisualEnvironment extends InheritedWidget {
           false) ||
       MediaQuery.highContrastOf(context) ||
       MediaQuery.accessibleNavigationOf(context);
+  static bool flat(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<BridgeVisualEnvironment>()
+          ?.flatSharedPages ??
+      false;
   @override
   bool updateShouldNotify(BridgeVisualEnvironment oldWidget) =>
       reduceTransparency != oldWidget.reduceTransparency ||
-      nativeGlass != oldWidget.nativeGlass;
+      nativeGlass != oldWidget.nativeGlass ||
+      flatSharedPages != oldWidget.flatSharedPages;
 }
 
 enum BridgeGlassStyle { clear, regular }
@@ -293,7 +301,9 @@ class BridgeGlass extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final opaque = BridgeVisualEnvironment.opaque(context);
+    final opaque =
+        BridgeVisualEnvironment.opaque(context) ||
+        BridgeVisualEnvironment.flat(context);
     final dark = theme.brightness == Brightness.dark;
     final regular = style == BridgeGlassStyle.regular;
     final radius = framed ? this.radius : 0.0;

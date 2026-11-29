@@ -16,8 +16,9 @@ abstract class BusinessRepository {
     SessionSnapshot snapshot,
     String id,
     String path,
-    Uint8List bytes,
-  ) => throw UnsupportedError('Uploads unavailable');
+    Uint8List bytes, {
+    bool hostScope = false,
+  }) => throw UnsupportedError('Uploads unavailable');
   Future<String> sessionResource(
     SessionRef session,
     SessionResource resource,
@@ -52,4 +53,18 @@ abstract class BusinessRepository {
     int offset,
     String etag,
   ) => throw UnsupportedError('Downloads unavailable');
+  Future<DownloadChunk> downloadHostChunk(
+    SessionSnapshot snapshot,
+    String path,
+    bool archive,
+    int offset,
+    String etag,
+  ) => throw UnsupportedError('Host downloads unavailable');
+  Future<DownloadChunk> previewFileChunk(
+    SessionSnapshot snapshot,
+    String path,
+    int offset,
+    String etag, {
+    required bool hostScope,
+  }) => throw UnsupportedError('File preview unavailable');
 }

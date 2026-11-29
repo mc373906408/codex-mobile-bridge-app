@@ -1408,6 +1408,7 @@ impl Relay {
                 "ETag",
                 "Content-Range",
                 "Accept-Ranges",
+                "X-Chunk-SHA256",
             ]
             .contains(&key.as_str())
             {

@@ -2,6 +2,9 @@ import 'dart:convert';
 import 'dart:async';
 
 import 'package:bridge_mobile/ui/business/content_preview.dart';
+import 'package:bridge_mobile/ui/business/bridge_markdown.dart';
+import 'package:bridge_mobile/ui/business/source_code_view.dart';
+import 'package:bridge_mobile/ui/business/markdown_links.dart';
 import 'package:bridge_mobile/ui/business/message_content.dart';
 import 'package:bridge_mobile/ui/business/output_directives.dart';
 import 'package:bridge_mobile/ui/business/appearance_settings.dart';
@@ -10,6 +13,8 @@ import 'package:bridge_mobile/ui/business/common.dart';
 import 'package:bridge_mobile/data/bridge_repository.dart';
 import 'package:bridge_mobile/data/bridge_types.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:markdown/markdown.dart' as md;
@@ -17,6 +22,300 @@ import 'package:markdown/markdown.dart' as md;
 import 'support/fake_repository.dart';
 
 void main() {
+  testWidgets('Markdown uses the available line width and native selection', (
+    tester,
+  ) async {
+    String? selected;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SelectionArea(
+            onSelectionChanged: (value) => selected = value?.plainText,
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: 160,
+                child: BridgeMarkdown(
+                  data: 'abcdefghij',
+                  styleSheet: MarkdownStyleSheet(
+                    p: const TextStyle(
+                      fontFamily: 'Ahem',
+                      fontSize: 16,
+                      height: 1.8,
+                      letterSpacing: 0,
+                    ),
+                  ),
+                  onTapLink: (_, _, _) {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getSize(find.text('abcdefghij')).height, closeTo(28.8, 1));
+    expect(find.byType(EditableText), findsNothing);
+    await tester.longPress(find.text('abcdefghij'));
+    await tester.pumpAndSettle();
+    expect(selected, 'abcdefghij');
+  });
+
+  test('appearance uses the pinned Bridge contrast colors without recoloring the accent', () {
+    for (final value in [
+      ('#4664ed', 0xff4664ed, 0xff627bf0, Colors.white),
+      ('#24836b', 0xff24836b, 0xff3a8f7a, Colors.white),
+      ('#ffffff', 0xff737373, 0xffffffff, Colors.black),
+      ('#000000', 0xff000000, 0xff8c8c8c, Colors.white),
+      ('#d77b37', 0xffac622c, 0xffd77b37, Colors.black),
+    ]) {
+      final appearance = ChatAppearance({'accent': value.$1});
+      expect(appearance.readableAccent(false), Color(value.$2));
+      expect(appearance.readableAccent(true), Color(value.$3));
+      expect(appearance.actionInk, value.$4);
+    }
+    final base = ThemeData();
+    expect(
+      const ChatAppearance({'density': 'relaxed'}).apply(base).visualDensity,
+      base.visualDensity,
+    );
+  });
+  testWidgets(
+    'Markdown opens web links only after a tap and leaves external images unloaded',
+    (tester) async {
+      final opened = <String>[];
+      const channel = MethodChannel('dev.waken.bridge_mobile/links');
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+        call,
+      ) async {
+        opened.add((call.arguments as Map)['url'] as String);
+        return true;
+      });
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          channel,
+          null,
+        ),
+      );
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: SourcePreviewPage(
+              title: 'links.md',
+              text: '[Documentation](https://example.test/docs)\n\n![Diagram](https://example.test/chart.png)\n\n[Local](file:///private/example)',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(opened, isEmpty);
+      expect(find.byType(Image), findsNothing);
+      await tester.tap(find.text('Documentation'));
+      await tester.pumpAndSettle();
+      expect(opened, isEmpty);
+      expect(find.text('example.test'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(opened, isEmpty);
+      await tester.tap(find.text('Documentation'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Diagram'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      expect(opened, [
+        'https://example.test/docs',
+        'https://example.test/chart.png',
+      ]);
+      expect(markdownWebLink('file:///private/example'), isNull);
+      expect(markdownWebLink('javascript:alert(1)'), isNull);
+      expect(markdownWebLink('codex://threads/example'), isNull);
+      expect(markdownWebLink('/api/auth'), isNull);
+    },
+  );
+
+  test(
+    'source selection keeps original Unicode tabs and mixed line endings',
+    () {
+      const source = 'alpha\tβ🙂\r\n/* first\nsecond */\r\tend';
+      final document = SourceDocument(source);
+      expect(
+        document.selection(
+          TextSelection(baseOffset: 0, extentOffset: document.text.length),
+        ),
+        source,
+      );
+      final start = document.text.indexOf('β'),
+          end = document.text.indexOf('second') + 6;
+      expect(
+        document.selection(TextSelection(baseOffset: end, extentOffset: start)),
+        'β🙂\r\n/* first\nsecond',
+      );
+      final spans = SourceDocument('/* first\nsecond */\nconst x = "value";')
+          .syntax('example.js', false);
+      final flattened = <(String, Color?)>[];
+      void visit(TextSpan span, Color? inherited) {
+        final color = span.style?.color ?? inherited;
+        if (span.text != null) flattened.add((span.text!, color));
+        for (final child in span.children ?? <InlineSpan>[]) {
+          visit(child as TextSpan, color);
+        }
+      }
+
+      for (final span in spans) {
+        visit(span, null);
+      }
+      expect(
+        flattened.where((part) => part.$1.contains('second')).single.$2,
+        const Color(0xff687787),
+      );
+      expect(
+        flattened.map((part) => part.$1).join(),
+        '/* first\nsecond */\nconst x = "value";',
+      );
+    },
+  );
+
+  testWidgets(
+    'source selection copies across lines without gutter text and survives wrapping',
+    (tester) async {
+      const source = 'alpha\tβ\r\nsecond\nlast';
+      String? copied;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = (call.arguments as Map)['text'] as String;
+          }
+          if (call.method == 'Clipboard.hasStrings') return {'value': true};
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: SourcePreviewPage(title: 'example.js', text: source),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final selectable = find.byKey(const Key('source-selection'));
+      await tester.longPress(selectable);
+      await tester.pumpAndSettle();
+      final editor = tester.state<EditableTextState>(
+        find.descendant(of: selectable, matching: find.byType(EditableText)),
+      );
+      editor.selectAll(SelectionChangedCause.toolbar);
+      await tester.pumpAndSettle();
+      editor.showToolbar();
+      await tester.pumpAndSettle();
+      final copy = find.text('Copy').last;
+      await tester.tap(copy);
+      await tester.pumpAndSettle();
+      expect(copied, source);
+      await tester.tap(find.text('Wrap lines'));
+      await tester.pumpAndSettle();
+      expect(find.text('Original line width'), findsOneWidget);
+      expect(
+        tester.widget<SelectableText>(selectable).textSpan!.toPlainText(),
+        SourceDocument(source).text,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('Markdown remembers its mode and independent reading position', (
+    tester,
+  ) async {
+    final model = BridgeViewModel(FakeRepository());
+    await model.initialize();
+    await model.selectComputer(computerA);
+    await model.openSession(sessionA);
+    final scope = SessionBusiness(model, model.snapshot!);
+    model.editDraft('Keep this draft');
+    final source = List.generate(
+      80,
+      (index) => '# Heading $index\n\nParagraph $index.',
+    ).join('\n\n');
+    Future<void> show(String key, {int line = 1}) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SourcePreviewPage(
+              key: ValueKey(key),
+              title: '/demo/readme.md',
+              text: source,
+              scope: scope,
+              line: line,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await show('first');
+    expect(find.text('Reading'), findsOneWidget);
+    expect(find.text('Copy'), findsOneWidget);
+    final reading = find.byType(BridgeMarkdown);
+    final scrollView = find.ancestor(
+      of: reading,
+      matching: find.byType(SingleChildScrollView),
+    );
+    final scroll = tester
+        .widget<SingleChildScrollView>(scrollView.first)
+        .controller!;
+    await tester.drag(scrollView.first, const Offset(0, -260));
+    await tester.pumpAndSettle();
+    final position = scroll.offset;
+    expect(position, greaterThan(0));
+    await tester.tap(find.text('Source code'));
+    await tester.pumpAndSettle();
+    expect(model.presentation['fileMarkdownMode'], 'source');
+    await tester.tap(find.text('Reading'));
+    await tester.pumpAndSettle();
+    expect(scroll.offset, closeTo(position, .01));
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String;
+        }
+        return null;
+      },
+    );
+    await tester.tap(find.text('Copy'));
+    await tester.pump();
+    expect(copied, source);
+    await tester.pump(const Duration(seconds: 3));
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      null,
+    );
+    await tester.tap(find.text('Source code'));
+    await tester.pumpAndSettle();
+    await show('reopen');
+    expect(find.byType(BridgeMarkdown), findsNothing);
+    await tester.tap(find.text('Reading'));
+    await tester.pumpAndSettle();
+    await show('reference', line: 4);
+    expect(find.byType(BridgeMarkdown), findsNothing);
+    expect(model.presentation['fileMarkdownMode'], 'reading');
+    expect(model.draftText, 'Keep this draft');
+    await tester.pumpWidget(const SizedBox.shrink());
+    model.dispose();
+    await tester.pump();
+  });
+
   testWidgets('business errors hide native traces and keep retry reachable', (
     tester,
   ) async {
@@ -77,9 +376,9 @@ void main() {
         );
         await tester.tap(find.byType(DropdownButton<String>).first);
         await tester.pumpAndSettle();
-        await tester.tap(find.text('IBM Plex Sans').last);
+        await tester.tap(find.text(language == 'zh' ? '深色' : 'Dark').last);
         await tester.pumpAndSettle();
-        expect(state.presentation['fontFamily'], 'PlexSans');
+        expect(state.theme, 'dark');
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
         state.dispose();
@@ -112,11 +411,14 @@ void main() {
           },
         }),
       );
+      final original = snapshotFor(sessionA, approvals: [request]);
+      repository.onSnapshot = (_) async => original;
+      await state.openSession(sessionA);
       await tester.pumpWidget(
         MaterialApp(
           home: ApprovalPage(
             model: state,
-            snapshot: snapshotFor(sessionA),
+            snapshot: original,
             request: request,
           ),
         ),
@@ -284,7 +586,14 @@ void main() {
       final html = isolatedPreviewHtml(
         '<script>fetch("https://example.test")</script><iframe src="file:///private"></iframe>',
       );
-      expect(html, contains('sandbox=""'));
+      expect(html, contains('sandbox="allow-scripts"'));
+      expect(html, isNot(contains('allow-same-origin')));
+      expect(html, contains("worker-src 'none'"));
+      expect(html, contains("frame-src 'none'"));
+      expect(
+        () => isolatedPreviewHtml('a' * (512 * 1024 + 1)),
+        throwsStateError,
+      );
       expect(html, contains("connect-src 'none'"));
       expect(html, isNot(contains('<script>fetch')));
       final diagram = isolatedPreviewHtml(

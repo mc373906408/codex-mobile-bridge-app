@@ -1,6 +1,116 @@
 part of 'bridge_view_model.dart';
 
 extension BridgeSessionWrites on BridgeViewModel {
+  _ApprovalScope _approvalScope(
+    SessionSnapshot value,
+    ApprovalRequest request,
+  ) => (
+    value.session,
+    value.accountIdentity,
+    request.wireId,
+    request.fingerprint,
+  );
+
+  OperationOutcome? approvalReceipt(
+    SessionSnapshot value,
+    ApprovalRequest request,
+  ) => _approvalReceipts[_approvalScope(value, request)];
+
+  bool canRespond(SessionSnapshot expected, ApprovalRequest request) {
+    final current = snapshot;
+    final key = _approvalScope(expected, request);
+    return !_disposed &&
+        foreground &&
+        authenticated &&
+        fresh &&
+        !busy &&
+        !relayRecovering &&
+        current != null &&
+        selected == expected.session &&
+        current.session == expected.session &&
+        current.accountIdentity.isNotEmpty &&
+        current.accountIdentity == expected.accountIdentity &&
+        current.connected &&
+        current.capabilities.approve &&
+        !_approvalWrites.contains(key) &&
+        !_approvalReceipts.containsKey(key) &&
+        !pending.any((operation) => operation.action == 'respond') &&
+        current.approvals.any(
+          (item) =>
+              item.supported &&
+              item.wireId == request.wireId &&
+              item.fingerprint == request.fingerprint &&
+              item.fingerprint.isNotEmpty,
+        );
+  }
+
+  Future<BusinessReply> respondToApproval(
+    SessionSnapshot expected,
+    ApprovalRequest request,
+    Map<String, Object?> response,
+  ) async {
+    if (!canRespond(expected, request)) {
+      throw StateError('Approval changed; read the current request');
+    }
+    final current = snapshot!, generation = _selectionGeneration;
+    final key = _approvalScope(current, request);
+    _approvalWrites.add(key);
+    _notify();
+    try {
+      var reply = await repository.sessionCommand(
+        current,
+        repository.newId(),
+        SessionCommand.respond,
+        {
+          'requestId': jsonDecode(request.wireId),
+          'expectedRequestFingerprint': request.fingerprint,
+          if (current.session.provider == Provider.codex)
+            'response': response
+          else
+            ...response,
+        },
+      );
+      final action = response['action'];
+      if (action == 'skip' && reply.outcome.kind == OutcomeKind.accepted) {
+        final result = jsonDecode(reply.data);
+        if (result is! Map || result['status'] != 'skipped') {
+          reply = BusinessReply(
+            outcome: OperationOutcome(
+              id: reply.outcome.id,
+              kind: OutcomeKind.unknown,
+              message: 'Skip result is unconfirmed; refresh the request before continuing',
+            ),
+            data: reply.data,
+          );
+        }
+      }
+      if (reply.outcome.kind != OutcomeKind.notSubmitted && !_disposed) {
+        _approvalReceipts[key] = reply.outcome;
+        if (_approvalReceipts.length > 100) {
+          _approvalReceipts.remove(_approvalReceipts.keys.first);
+        }
+      }
+      if (reply.outcome.kind == OutcomeKind.accepted &&
+          (action == 'implement' || action == 'revise') &&
+          _current(generation, current.session) &&
+          foreground &&
+          authenticated &&
+          snapshot?.accountIdentity == current.accountIdentity &&
+          (jsonDecode(request.metadata) as Map)['method'] ==
+              'item/plan/requestImplementation') {
+        setDraftOption('workMode', action == 'implement' ? 'default' : 'plan');
+      }
+      return reply;
+    } finally {
+      await _reloadPending(current);
+      _approvalWrites.remove(key);
+      _notify();
+      if (_current(generation, current.session)) {
+        unawaited(refreshSessionHistory());
+      }
+    }
+  }
+
   void addQuote(String text, String source) {
     if (!draftEditable || busy || text.trim().isEmpty) return;
     if (quotes.length >= 8 || text.length > 100000) {
@@ -61,7 +171,7 @@ extension BridgeSessionWrites on BridgeViewModel {
   }
 
   void editDraft(String value) {
-    if (!_draftReady || _returningHome) return;
+    if (!_draftReady || _returningHome || storingOfflineMessage) return;
     draftText = value;
     ++_draftRevision;
     _draftTimer?.cancel();
@@ -100,17 +210,21 @@ extension BridgeSessionWrites on BridgeViewModel {
   }
 
   Future<void> send() async {
-    if (!canSend) return;
+    final mode = composerSendMode;
+    if (mode == null || !canSubmitMode(mode)) return;
     final current = snapshot!, local = stagedAttachments;
     final scope = (current.session, current.accountIdentity);
     final generation = _selectionGeneration;
+    final stopRevision = _composerStopRevision;
     var revision = _draftRevision;
-    final text = composedText, options = draftOptions, mode = sendMode;
+    final text = composedText, options = draftOptions;
     final references = fileReferences;
     final files = attachments.map((item) => item.id).toList();
     bool sameDraft() => !_disposed && _attachmentDraftScope == scope;
     bool canContinue() {
       if (!sameDraft() ||
+          stopRevision != _composerStopRevision ||
+          stoppingMessage ||
           _draftFailed ||
           !foreground ||
           !authenticated ||
@@ -131,6 +245,7 @@ extension BridgeSessionWrites on BridgeViewModel {
     }
 
     busy = true;
+    sendingMessage = true;
     sendingChatAttachments = local.isNotEmpty;
     error = null;
     _notify();
@@ -164,7 +279,7 @@ extension BridgeSessionWrites on BridgeViewModel {
         if (!canContinue()) return;
       }
       final OperationOutcome result;
-      if (options.isNotEmpty) {
+      if (mode != 'send' || options.keys.any((key) => key != 'mode')) {
         final body = <String, Object?>{
           'text': text,
           'attachments': files,
@@ -205,10 +320,42 @@ extension BridgeSessionWrites on BridgeViewModel {
     } finally {
       await _reloadPending(current);
       sendingChatAttachments = false;
+      sendingMessage = false;
       uploadingChatAttachment = null;
       busy = false;
       _notify();
       await _resumeAfterWrite(current.session);
+    }
+  }
+
+  Future<void> stopComposer(SessionSnapshot expected) async {
+    final current = snapshot;
+    if (!canStopComposer ||
+        current == null ||
+        current.session != expected.session ||
+        current.accountIdentity != expected.accountIdentity ||
+        current.controlToken != expected.controlToken) {
+      return;
+    }
+    final generation = _selectionGeneration;
+    ++_composerStopRevision;
+    stoppingMessage = true;
+    error = null;
+    _notify();
+    try {
+      final result = await repository.stop(current, repository.newId());
+      if (!_current(generation, current.session)) return;
+      if (result.kind != OutcomeKind.accepted) error = result.message;
+      await _applySnapshot(
+        await repository.snapshot(current.session),
+        generation,
+      );
+    } catch (value) {
+      if (_current(generation, current.session)) error = value;
+    } finally {
+      await _reloadPending(current);
+      stoppingMessage = false;
+      _notify();
     }
   }
 
@@ -309,6 +456,17 @@ extension BridgeSessionWrites on BridgeViewModel {
     }
   }
 
+  Future<void> refreshPending(SessionSnapshot authority) async {
+    if (!foreground ||
+        !authenticated ||
+        selected != authority.session ||
+        snapshot?.accountIdentity != authority.accountIdentity) {
+      return;
+    }
+    await _reloadPending(authority);
+    _notify();
+  }
+
   Future<void> markReviewed(
     PendingOperation operation, {
     SessionSnapshot? authority,
@@ -367,6 +525,7 @@ extension BridgeSessionWrites on BridgeViewModel {
         error = result.message;
         return;
       }
+      archived = false;
       await refreshSessions();
       busy = false;
       if (result.createdSession case final session?) await openSession(session);

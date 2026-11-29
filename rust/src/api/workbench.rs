@@ -24,6 +24,10 @@ pub enum SessionResource {
     MessageManagement,
     Tasks,
     CliNetwork,
+    Visualization,
+    AccountQuota,
+    HistorySync,
+    DownloadInfo,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -53,6 +57,7 @@ pub enum SessionCommand {
     EditMessage,
     Fork,
     CliNetwork,
+    Revert,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]

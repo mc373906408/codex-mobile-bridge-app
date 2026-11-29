@@ -146,12 +146,17 @@ pub fn parse_snapshot(
         ));
     }
     let cli = claude && state["backend"] == "cli";
+    let antigravity = session.provider == Provider::Antigravity;
     let connected = value["connected"] != false
         && if cli {
             matches!(
                 state["connectionState"].as_str(),
                 Some("ready" | "active" | "awaiting")
             )
+        } else if antigravity {
+            state["connectionState"] == "ready"
+                && value["readOnly"] != true
+                && state["readOnly"] != true
         } else {
             value["connected"] == true || state["connected"] == true
         };
@@ -165,19 +170,36 @@ pub fn parse_snapshot(
     // the optional booleans only restrict them. Unknown backends stay read-only.
     let known = if claude {
         matches!(state["backend"].as_str(), Some("cli" | "code" | "cowork"))
+    } else if antigravity {
+        matches!(state["surfaceDirKey"].as_str(), Some("app" | "ide" | "cli"))
     } else {
         state["backend"] == "deepseek"
             || session.provider == Provider::Zcode && state["backend"] == "zcode"
     };
     let capabilities = CapabilitySet {
-        send: connected && known && caps["send"] != false,
+        send: connected
+            && known
+            && if antigravity {
+                caps["send"] == true
+            } else {
+                caps["send"] != false
+            },
         steer: connected && running && caps["steer"] == true,
-        stop: connected && known && running && caps["stop"] != false,
+        stop: connected
+            && known
+            && running
+            && if antigravity {
+                caps["stop"] == true
+            } else {
+                caps["stop"] != false
+            },
         approve: connected && known && caps["respond"] != false,
         resume: cli && caps["resume"] == true,
         models: connected && caps["models"] == true,
         attachments: connected && caps["attachments"] == true,
-        arbitrary_files: connected && cli && caps["attachments"] == true,
+        arbitrary_files: connected
+            && (cli || antigravity && caps["uploadFiles"] == true)
+            && caps["attachments"] == true,
     };
     let requests = if capabilities.approve {
         approvals(array(state, "requests"), session.provider)

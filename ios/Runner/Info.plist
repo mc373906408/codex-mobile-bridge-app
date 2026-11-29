@@ -28,6 +28,8 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>Scan the pairing QR code displayed by your own gateway.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Verify your identity to read retained offline chats.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Connect directly to your coding gateway on your local network.</string>
 	<key>NSAppTransportSecurity</key>

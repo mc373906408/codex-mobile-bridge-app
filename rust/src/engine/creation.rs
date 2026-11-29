@@ -209,7 +209,6 @@ impl Engine {
 
 fn validate_creation(input: &CreationInput<'_>) -> Result<()> {
     if input.title.chars().count() > MAX_TITLE_CHARACTERS
-        || input.title.trim().is_empty()
         || input.message.chars().count() > MAX_MESSAGE_CHARACTERS
     {
         return Err(BridgeError::Invalid(
