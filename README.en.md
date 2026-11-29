@@ -110,11 +110,16 @@ before server settings. Account mutations do not run from the home
 card itself. The cloud service center focuses on account and server settings; it does
 not show service-status or cloud-notification panels, and the home has no cloud
 account or notification summary.
-New installations default to `https://bridge.waken.cloudns.be:8787`; existing
+New installations default to `https://bridge.apijr.xyz`; existing
 single-account installations retain their server. Open **Settings > Cloud service**
 to sign in/out or choose a self-hosted server. Account forms are not duplicated in
 general settings or pairing dialogs. Both the cloud home card and settings open
 the same service center.
+
+When the official domain switches, sign out on both desktop and mobile, choose
+**Official Cloud**, sign in with the same account, then scan and approve the new
+desktop QR. Service days and local data are retained. Self-hosted connections
+with unchanged origins do not need to pair again.
 
 Sign in to discover same-account desktops automatically. The home list shows
 only online cloud computers, with access permission kept separate from online

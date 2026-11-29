@@ -27,7 +27,7 @@ void main() {
   test('new installs use the official exact origin without connecting or enrolling', () async {
     await Future.wait([cloud.initialize(), cloud.initialize()]);
     expect(cloud.origin, officialCloudOrigin);
-    expect(cloud.origin, endsWith(':8787'));
+    expect(cloud.origin, 'https://bridge.apijr.xyz');
     expect(cloud.signedIn, false);
     expect(cloud.serviceStatus, CloudServiceStatus.signedOut);
     expect(repository.api.capabilityOrigins, [officialCloudOrigin]);

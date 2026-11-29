@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-版本由 `pubspec.yaml` 统一提供；当前发布版本为 `0.2.0+2`，GitHub tag 为 `v0.2.0`。Android 和 iOS 均继承同一版本及构建号，升级继续使用已有发布签名。Native Client 工作流接受显式 publish 调度或版本 tag；两个平台全部检查成功后，发布任务才汇总同一提交的包，生成 SHA256 清单，先上传草稿附件再公开 Release。发布任务单独持有 contents:write，构建任务保持只读。
+版本由 `pubspec.yaml` 统一提供，GitHub tag 为对应的 `v<major>.<minor>.<patch>`。Android 和 iOS 均继承同一版本及构建号，升级继续使用已有发布签名。Native Client 工作流接受显式 publish 调度或版本 tag；两个平台全部检查成功后，发布任务才汇总同一提交的包，生成 SHA256 清单，先上传草稿附件再公开 Release。发布任务单独持有 contents:write，构建任务保持只读。
 
 Android 使用独立、持久化的发布密钥和 GitHub Actions secrets，缺少任一签名配置立即失败。普通 CI 构建保持未签名；发布 APK 须通过 apksigner、包名/版本与已有原生库对齐检查，证书摘要随构建报告公开。密钥和密码只在仓库外的受限本地目录及 GitHub secrets 保存，后续升级继续使用同一密钥。
 
@@ -27,6 +27,8 @@ Cargokit 的 `.dill` 放在构建目录，启动时显式传入构建工具自�
 宿主 FFI 检查把原生库构建、Flutter 锁文件依赖准备和测试执行分成三个具名阶段，分别保留耗时及结果。Flutter 测试使用 `--no-pub`，每个用例限制 60 秒，包含启动和编译的测试进程限制 300 秒；原生构建限制 1200 秒，依赖准备限制 300 秒。失败不重试、不跳过，阶段 JSON 和测试事件 JSONL 随 CI 上传，旧事件在运行前清除。手动 `native_ffi_only` 调度仅执行 Windows/macOS 两个原生 FFI 用例文件，便于定点验证；正式发布仍要求完整检查。
 
 手动 `swift_policy_only` 模式只执行普通 Swift 策略与真实 Rust 预览 ABI 门禁，用于[锁文件首次创建修复](../bug-fix/2026-11-06-ios-lock-first-creation.md)等原生问题的定点验证。它与 `native_ffi_only` 同时为真时优先执行 Swift；任何定点模式都不执行公开发布，完整打包需将两个选项都关闭。完整、FFI 和 Swift 模式使用各自的并发组，定点验证不取消正在运行的完整打包。
+
+本轮 `v0.3.0` 按用户的 IPA 发布请求采用[仅 iOS 的本机发布](2026-11-29-ios-only-release.md)：只对这一版收窄平台范围，复用普通包、源码与回读校验，不启动本篇的双平台工作流。本篇其余签名及发布门禁继续用于双平台发行。
 
 ## 记录归属
 

@@ -1,4 +1,4 @@
-const officialCloudOrigin = 'https://bridge.waken.cloudns.be:8787';
+const officialCloudOrigin = 'https://bridge.apijr.xyz';
 
 String cloudOriginInput(String input) {
   final value = input.trim();

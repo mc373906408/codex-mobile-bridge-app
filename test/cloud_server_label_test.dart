@@ -21,7 +21,7 @@ void main() {
     });
 
     test('another endpoint never receives the official label in $locale', () {
-      final origin = officialCloudOrigin.replaceFirst(':8787', ':8788');
+      const origin = '$officialCloudOrigin:8788';
       expect(cloudServerLabel(origin, strings), origin);
     });
   }
