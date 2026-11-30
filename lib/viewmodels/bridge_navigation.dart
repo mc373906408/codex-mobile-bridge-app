@@ -43,6 +43,7 @@ extension BridgeNavigation on BridgeViewModel {
     _setHistoryOffline(false);
     _discardChatArchive();
     computer = null;
+    _syncActivitySubscription();
     selected = null;
     snapshot = null;
     auth = null;
@@ -126,6 +127,7 @@ extension BridgeNavigation on BridgeViewModel {
   Future<void> setForeground(bool value) async {
     if (foreground == value) return;
     foreground = value;
+    _syncActivitySubscription();
     final lifecycle = ++_lifecycleGeneration;
     final generation = ++_connectionGeneration;
     ++_listGeneration;

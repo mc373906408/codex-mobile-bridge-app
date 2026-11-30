@@ -81,6 +81,7 @@ abstract interface class CloudApi {
     String origin,
     String accountId,
   );
+  Stream<String> directoryChanges(String raw, String origin, String accountId);
   Future<void> cancelDeviceReads();
   Future<RelayEnrollment> prepareDiscovered(
     CloudDiscoveredDevice device,
@@ -177,6 +178,55 @@ class NativeCloudApi implements CloudApi {
       _directoryClients.remove(client);
       client.dispose();
     }
+  }
+
+  @override
+  Stream<String> directoryChanges(String raw, String origin, String accountId) {
+    native.CloudDiscoveryClient? client;
+    StreamSubscription<String>? subscription;
+    var cancelled = false;
+    final epoch = _directoryEpoch;
+    late StreamController<String> controller;
+    controller = StreamController<String>(
+      onListen: () async {
+        try {
+          final opened = await native.CloudDiscoveryClient.open(
+            credentials: raw,
+            origin: origin,
+            accountId: accountId,
+          );
+          if (cancelled || epoch != _directoryEpoch) {
+            await opened.cancel();
+            opened.dispose();
+            if (!cancelled) await controller.close();
+            return;
+          }
+          client = opened;
+          _directoryClients.add(opened);
+          subscription = opened.watchChanges().listen(
+            controller.add,
+            onError: controller.addError,
+            onDone: controller.close,
+          );
+        } catch (error, stack) {
+          if (!cancelled) {
+            controller.addError(error, stack);
+            await controller.close();
+          }
+        }
+      },
+      onCancel: () async {
+        cancelled = true;
+        final active = client;
+        await active?.cancel();
+        await subscription?.cancel();
+        if (active != null) {
+          _directoryClients.remove(active);
+          active.dispose();
+        }
+      },
+    );
+    return controller.stream;
   }
 
   @override
@@ -443,6 +493,31 @@ class CloudAccountManager {
       throw StateError('Cloud computer list belongs to another server');
     }
     return result;
+  }
+
+  Stream<String> directoryChanges(CloudAccountRef account) async* {
+    final epoch = _directoryEpoch;
+    final lease = await _run(() async {
+      final current = await _current(account);
+      return (
+        account: current,
+        credentials: await _credentials(current),
+        epoch: _epochs[current.scope] ?? 0,
+      );
+    });
+    if (epoch != _directoryEpoch) return;
+    // Credential queue is released before entering this long-lived stream.
+    await for (final event in api.directoryChanges(
+      lease.credentials,
+      lease.account.origin,
+      lease.account.accountId,
+    )) {
+      if (epoch != _directoryEpoch ||
+          (_epochs[lease.account.scope] ?? 0) != lease.epoch) {
+        return;
+      }
+      yield event;
+    }
   }
 
   Future<void> cancelDeviceReads() {

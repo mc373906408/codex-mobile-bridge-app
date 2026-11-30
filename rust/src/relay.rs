@@ -472,6 +472,59 @@ fn new_binding(
     })
 }
 
+pub(crate) async fn directory_changes(
+    raw: &str,
+    origin: &str,
+    account_id: &str,
+    mut emit: impl FnMut(String) -> bool + Send,
+) -> Result<()> {
+    let account = device_account(raw, origin, account_id)?;
+    let url = websocket_url(origin)?.replace("/v1/ws/mobile", "/v1/ws/directory");
+    let mut request = url.into_client_request().map_err(|_| invalid())?;
+    request.headers_mut().insert(
+        "Authorization",
+        format!("Bearer {}", account.device_token)
+            .parse()
+            .map_err(|_| invalid())?,
+    );
+    request.headers_mut().insert(
+        "Sec-WebSocket-Protocol",
+        "bridge-directory-v1".parse().unwrap(),
+    );
+    let config = socket_config()
+        .max_message_size(Some(1024))
+        .max_frame_size(Some(1024));
+    let (mut socket, response) = tls::connect(request, config).await?;
+    if response
+        .headers()
+        .get("Sec-WebSocket-Protocol")
+        .and_then(|v| v.to_str().ok())
+        != Some("bridge-directory-v1")
+    {
+        return Err(invalid());
+    }
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(70), socket.next())
+            .await
+            .map_err(|_| BridgeError::Network)?
+            .ok_or(BridgeError::Network)?
+            .map_err(|_| BridgeError::Network)?;
+        match message {
+            Message::Text(data) if data.as_str() == r#"{"kind":"changed"}"# => {
+                if !emit("changed".into()) {
+                    return Ok(());
+                }
+            }
+            Message::Ping(_) => {
+                socket.flush().await.map_err(|_| BridgeError::Network)?;
+            }
+            Message::Pong(_) => {}
+            Message::Close(_) => return Err(BridgeError::Network),
+            _ => return Err(invalid()),
+        }
+    }
+}
+
 pub(crate) async fn devices(
     raw: &str,
     origin: &str,

@@ -111,6 +111,8 @@ abstract class BridgeRepository extends BusinessRepository {
       removeComputer(computer);
   Future<AuthStatus> connect(Computer computer);
   Stream<String> connectionStates(Computer computer) => const Stream.empty();
+  Stream<String> watchUpdates(Computer computer, Map<String, Object?> spec) =>
+      Stream.error(UnsupportedError('Cloud event subscriptions are required'));
   Future<RelayTransportStatus?> relayTransportStatus(Computer computer) async =>
       null;
   Future<AuthStatus> login(Computer computer, String username, String password);

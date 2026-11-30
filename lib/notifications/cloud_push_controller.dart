@@ -23,16 +23,18 @@ class CloudPushController extends ChangeNotifier {
   Set<String> _mutedComputerIds = const {};
   Future<void> _nativeMuteWrites = Future<void>.value();
   bool _muteDirty = true;
-  Timer? _timer;
+  Timer? _timer, _leaseTimer;
+  final Map<String, Computer> _directLeases = {};
   bool _polling = false, _disposed = false, _ready = false;
   int _generation = 0;
   String? _accountIdentity;
   bool _foreground = true;
   int _activationAttempts = 0;
+  int _maintenanceFailures = 0;
+  bool _retryMaintenance = false, _renewingLease = false;
   NotificationTap? pendingTap;
   CloudPushState state = const CloudPushState(supported: false);
   bool checked = false, busy = false;
-  bool sharedFeed = false;
   String? message;
 
   bool registeredFor(Computer computer) =>
@@ -58,6 +60,9 @@ class CloudPushController extends ChangeNotifier {
     busy = true;
     message = null;
     pendingTap = null;
+    _directLeases.clear();
+    _leaseTimer?.cancel();
+    _leaseTimer = null;
     ++_generation;
     notifyListeners();
     try {
@@ -101,6 +106,7 @@ class CloudPushController extends ChangeNotifier {
     if (_ready || _disposed || !bridge.supported) return;
     _ready = true;
     bridge.bind(() {
+      _maintenanceFailures = 0;
       ++_generation;
       unawaited(resume());
     });
@@ -112,7 +118,11 @@ class CloudPushController extends ChangeNotifier {
     if (_accountIdentity != identity) _activationAttempts = 0;
     _accountIdentity = identity;
     _foreground = foreground;
+    _directLeases.clear();
+    _leaseTimer?.cancel();
+    _leaseTimer = null;
     ++_generation;
+    _maintenanceFailures = 0;
     if (_ready) unawaited(resume());
   }
 
@@ -142,6 +152,9 @@ class CloudPushController extends ChangeNotifier {
     }
     final previous = _computers.map((computer) => computer.id).toSet();
     _computers = next;
+    _directLeases.removeWhere(
+      (id, computer) => !next.contains(computer) || nextMuted.contains(id),
+    );
     ++_generation;
     final ids = next.map((c) => c.id).toSet();
     final removed = previous.difference(ids);
@@ -156,11 +169,17 @@ class CloudPushController extends ChangeNotifier {
     if (!_ready || _disposed || _polling) return;
     _timer?.cancel();
     _polling = true;
+    _retryMaintenance = false;
     final generation = _generation;
     try {
       final nextState = await bridge.state();
       if (!_current(generation)) return;
       state = nextState;
+      if (!state.directAllowed) {
+        _directLeases.clear();
+        _leaseTimer?.cancel();
+        _leaseTimer = null;
+      }
       if (_muteDirty) {
         final muted = _mutedComputerIds;
         _nativeMuteWrites = bridge.setMutedComputers(muted);
@@ -169,6 +188,7 @@ class CloudPushController extends ChangeNotifier {
           if (identical(muted, _mutedComputerIds)) _muteDirty = false;
         } catch (_) {
           message = 'Cloud notification settings could not be saved';
+          _retryMaintenance = true;
           notifyListeners();
           return;
         }
@@ -208,6 +228,7 @@ class CloudPushController extends ChangeNotifier {
         } catch (_) {
           if (!_current(generation)) return;
           message = 'Cloud notification settings could not be saved';
+          _retryMaintenance = true;
         }
       }
       final tap = state.directAllowed ? await bridge.takeTap() : null;
@@ -220,12 +241,14 @@ class CloudPushController extends ChangeNotifier {
         if (!_current(generation)) return;
         try {
           if (!await repository.cloudAccountEnabled(computer)) {
+            _directLeases.remove(computer.id);
             _registrations.remove(computer.id);
             _attempts.remove(computer.id);
             _unconfirmed.remove(computer.id);
             continue;
           }
           final active = await repository.cloudEnabled(computer);
+          if (!active) _directLeases.remove(computer.id);
           final muted = _mutedComputerIds.contains(computer.id);
           final registrationState = muted
               ? CloudPushState(
@@ -256,6 +279,7 @@ class CloudPushController extends ChangeNotifier {
                 _unconfirmed.remove(computer.id);
               } catch (_) {
                 _unconfirmed.add(computer.id);
+                if (attempts < 5) _retryMaintenance = true;
                 // Vendor registration failure must not block authenticated direct receipts.
               }
             }
@@ -264,15 +288,8 @@ class CloudPushController extends ChangeNotifier {
           // Extension/JNI receipts already exist durably; never ACK an outer push envelope.
           if (!active) continue;
           await _reconcile(computer, generation);
-          if (sharedFeed ||
-              !_foreground ||
-              !state.directAllowed ||
-              !_current(generation)) {
-            continue;
-          }
-          final batch = await repository.notificationEvents(computer);
-          if (_current(generation)) await deliverBatch(computer, batch);
         } catch (_) {
+          _retryMaintenance = true;
           // Offline sources and failed durable writes cannot trigger commands or synthetic alerts.
         }
       }
@@ -285,16 +302,27 @@ class CloudPushController extends ChangeNotifier {
       }
       notifyListeners();
     } catch (_) {
+      _retryMaintenance = true;
       // Native storage can be unavailable before the device's first unlock.
     } finally {
       _polling = false;
       if (_ready && !_disposed && generation != _generation) {
         unawaited(resume());
-      } else if (!_disposed && interval != null) {
-        _timer = Timer(interval!, () {
-          unawaited(resume());
-        });
+      } else {
+        _scheduleMaintenance();
       }
+    }
+  }
+
+  void _scheduleMaintenance() {
+    if (!_disposed &&
+        _foreground &&
+        _retryMaintenance &&
+        _maintenanceFailures < 6 &&
+        interval != null) {
+      _maintenanceFailures++;
+      _timer?.cancel();
+      _timer = Timer(interval!, () => unawaited(resume()));
     }
   }
 
@@ -304,6 +332,7 @@ class CloudPushController extends ChangeNotifier {
         !_current(generation) ||
         !_foreground ||
         !state.directAllowed ||
+        _mutedComputerIds.contains(computer.id) ||
         !batch.enabled ||
         batch.scope.isEmpty ||
         !_computers.contains(computer)) {
@@ -313,9 +342,46 @@ class CloudPushController extends ChangeNotifier {
     if (_muteDirty || !_current(generation)) return;
     await bridge.directBatch(computer.id, batch);
     if (!_current(generation)) return;
-    await _reconcile(computer, generation);
-    if (_current(generation)) {
-      await repository.acknowledgeCloudPush(computer, []);
+    try {
+      await _reconcile(computer, generation);
+      if (_current(generation)) {
+        await repository.acknowledgeCloudPush(computer, []);
+        if (_current(generation) && _foreground) {
+          _directLeases[computer.id] = computer;
+          _leaseTimer ??= Timer.periodic(
+            const Duration(seconds: 30),
+            (_) => unawaited(_renewDirectLeases()),
+          );
+        }
+      }
+    } catch (_) {
+      _retryMaintenance = true;
+    }
+    _scheduleMaintenance();
+  }
+
+  Future<void> _renewDirectLeases() async {
+    if (_disposed || !_foreground || !state.directAllowed || _renewingLease) {
+      return;
+    }
+    _renewingLease = true;
+    final generation = _generation;
+    try {
+      for (final computer in _directLeases.values.toList()) {
+        if (!_current(generation) || !_foreground) return;
+        try {
+          // Only the foreground delivery lease; no native state, directory or feed reads.
+          await repository.acknowledgeCloudPush(computer, []);
+        } catch (_) {
+          _directLeases.remove(computer.id);
+        }
+      }
+      if (_directLeases.isEmpty) {
+        _leaseTimer?.cancel();
+        _leaseTimer = null;
+      }
+    } finally {
+      _renewingLease = false;
     }
   }
 
@@ -325,6 +391,7 @@ class CloudPushController extends ChangeNotifier {
     await repository.acknowledgeCloudPush(computer, ids.take(100).toList());
     if (_current(generation)) {
       await bridge.markAcknowledged(computer.id, ids.take(100).toList());
+      if (ids.length > 100) _retryMaintenance = true;
     }
   }
 
@@ -339,6 +406,7 @@ class CloudPushController extends ChangeNotifier {
     _disposed = true;
     ++_generation;
     _timer?.cancel();
+    _leaseTimer?.cancel();
     bridge.dispose();
     super.dispose();
   }

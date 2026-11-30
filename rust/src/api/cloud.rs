@@ -33,6 +33,16 @@ impl CloudDiscoveryClient {
         }
     }
 
+    pub async fn watch_changes(
+        &self,
+        sink: crate::frb_generated::StreamSink<String>,
+    ) -> anyhow::Result<()> {
+        tokio::select! {
+            _ = self.cancel.cancelled() => Ok(()),
+            result = crate::relay::directory_changes(&self.credentials, &self.origin, &self.account_id, move |event| sink.add(event).is_ok()) => Ok(result?),
+        }
+    }
+
     pub async fn cancel(&self) {
         self.cancel.cancel();
     }

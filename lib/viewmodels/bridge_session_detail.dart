@@ -139,12 +139,15 @@ extension BridgeSessionDetail on BridgeViewModel {
       !_disposed && generation == _selectionGeneration && selected == session;
 
   void _watchSession(SessionRef session, int generation) {
-    if (_watch != null) return;
+    if (_watch != null || !chatVisible || !foreground) return;
     final id = repository.newId();
     _subscriptionId = id;
     _subscriptionComputer = session.computerId;
     bool current() =>
-        _current(generation, session) && foreground && _subscriptionId == id;
+        _current(generation, session) &&
+        foreground &&
+        chatVisible &&
+        _subscriptionId == id;
     _watch = repository
         .watch(session, id)
         .listen(

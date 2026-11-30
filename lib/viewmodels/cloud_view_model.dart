@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import '../data/change_subscription.dart';
 import '../data/cloud_accounts.dart';
 import '../data/cloud_server.dart';
 import '../data/computer_names.dart';
@@ -63,6 +64,7 @@ class CloudViewModel extends ChangeNotifier {
   Future<void>? _initializing, _refresh;
   Future<void>? _discovery;
   Timer? _discoveryTimer;
+  ChangeSubscription? _directoryWatch;
   int _discoveryGeneration = 0, _discoveryFailures = 0;
   bool _syncRequested = false;
   List<CloudComputerState> devices = [];
@@ -207,10 +209,13 @@ class CloudViewModel extends ChangeNotifier {
 
   void _invalidateDiscovery({bool clear = true}) {
     ++_discoveryGeneration;
+    unawaited(_directoryWatch?.cancel());
+    _directoryWatch = null;
     _resolvedNames.clear();
     _discoveryTimer?.cancel();
     _discoveryTimer = null;
     _syncRequested = false;
+    _discoveryFailures = 0;
     discovering = false;
     if (clear) {
       directoryChecked = false;
@@ -241,6 +246,18 @@ class CloudViewModel extends ChangeNotifier {
     }
     final generation = _discoveryGeneration;
     final selected = account!;
+    _directoryWatch ??= ChangeSubscription(
+      () => accounts.directoryChanges(selected),
+      () {
+        if (generation == _discoveryGeneration) unawaited(syncDevices());
+      },
+      failed: (error) {
+        if (!_disposed && generation == _discoveryGeneration) {
+          discoveryError = error;
+          _notify();
+        }
+      },
+    );
     final task = _syncDevices(generation, selected);
     _discovery = task;
     return task.whenComplete(() {
@@ -250,6 +267,9 @@ class CloudViewModel extends ChangeNotifier {
       }
       final immediate = _syncRequested || generation != _discoveryGeneration;
       _syncRequested = false;
+      if (!immediate && (_discoveryFailures == 0 || _discoveryFailures >= 6)) {
+        return;
+      }
       final seconds = immediate
           ? 0
           : (3 * (1 << _discoveryFailures.clamp(0, 4))).clamp(3, 30);
@@ -340,7 +360,6 @@ class CloudViewModel extends ChangeNotifier {
       devices = metadata;
       discoveryError = null;
       _notify();
-      var failed = false;
       final updated = await Future.wait(
         metadata.map((state) async {
           if (!current() || state.device.status == CloudDeviceStatus.unpaired) {
@@ -414,7 +433,6 @@ class CloudViewModel extends ChangeNotifier {
             await bridge.cloudAccessChanged(computer, result.allowed);
             return result;
           } catch (error) {
-            failed = true;
             if (current() && _authorityFailure(error)) {
               // The account-scoped notification controller also retains disabled devices
               // for withdrawal. Revoke its business/read eligibility on failed discovery.
@@ -448,7 +466,7 @@ class CloudViewModel extends ChangeNotifier {
       if (!current()) return;
       devices = updated;
       directoryChecked = true;
-      _discoveryFailures = failed ? _discoveryFailures + 1 : 0;
+      _discoveryFailures = 0;
       await bridge.reloadComputers();
       if (!current()) return;
       for (final state in updated) {

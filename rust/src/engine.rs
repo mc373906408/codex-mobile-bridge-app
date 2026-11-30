@@ -37,6 +37,7 @@ pub(crate) mod history_archive;
 mod notifications;
 mod offline;
 mod subscriptions;
+mod updates;
 mod workbench;
 
 impl Engine {

@@ -76,6 +76,17 @@ class _BridgeShellState extends State<BridgeShell> {
     final model = widget.model, s = widget.strings;
     final tab = widget.navigation.tab;
     final connected = tab == AppTab.chats && model.authenticated;
+    final listVisible =
+        connected &&
+        (model.selected == null || MediaQuery.sizeOf(context).width >= 1101);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        model.setPageVisibility(
+          list: listVisible,
+          chat: connected && model.selected != null,
+        );
+      }
+    });
     return PopScope<Object?>(
       canPop: tab == AppTab.computers && !model.busy,
       onPopInvokedWithResult: (didPop, result) {

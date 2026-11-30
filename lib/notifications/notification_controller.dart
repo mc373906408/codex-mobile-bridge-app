@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import '../data/bridge_repository.dart';
+import '../data/change_subscription.dart';
 import 'notification_bridge.dart';
 
 class NotificationInboxItem {
@@ -59,6 +60,11 @@ class NotificationController extends ChangeNotifier {
   Future<void> _writes = Future.value();
   Future<void> _configuration = Future.value();
   Timer? _timer;
+  final Map<Computer, ChangeSubscription> _subscriptions = {};
+  final Set<String> _pendingReads = {}, _onlineComputers = {};
+  String? _inboxSignature, _persistedLedger;
+  final Map<String, Timer> _readRetries = {};
+  final Map<String, int> _readFailures = {};
   int _generation = 0;
   int _stateRevision = 0;
   bool _polling = false;
@@ -215,9 +221,11 @@ class NotificationController extends ChangeNotifier {
     final value = jsonEncode({
       for (final entry in _ledger.entries) entry.key: entry.value.toJson(),
     });
-    return _writes = _writes
-        .catchError((Object _) {})
-        .then((_) => bridge.writeLedger(value));
+    return _writes = _writes.catchError((Object _) {}).then((_) async {
+      if (_persistedLedger == value) return;
+      await bridge.writeLedger(value);
+      _persistedLedger = value;
+    });
   }
 
   Future<void> refreshState() async {
@@ -274,29 +282,118 @@ class NotificationController extends ChangeNotifier {
     }
   }
 
-  void _schedule({bool immediate = false}) {
-    _timer?.cancel();
-    if (!_canPoll || _polling || pollInterval == null) return;
-    _timer = Timer(
-      immediate ? Duration.zero : pollInterval!,
-      () => unawaited(pollNow()),
-    );
+  void _syncSubscriptions() {
+    final wanted = _canPoll && _foreground
+        ? {
+            for (final computer in _computers.where((c) => c.relay != null))
+              computer.id: computer,
+          }
+        : <String, Computer>{};
+    for (final id in _subscriptions.keys.toList()) {
+      if (!wanted.values.contains(id)) {
+        unawaited(_subscriptions.remove(id)!.cancel());
+      }
+    }
+    for (final computer in wanted.values) {
+      _subscriptions.putIfAbsent(
+        computer,
+        () => ChangeSubscription(
+          () => repository.watchUpdates(computer, {'kind': 'notifications'}),
+          () {
+            if (!_canPoll || !_foreground || !_computers.contains(computer)) {
+              return;
+            }
+            _pendingReads.add(computer.id);
+            _schedule();
+          },
+        ),
+      );
+    }
   }
 
-  Future<void> pollNow() async {
-    if (!_canPoll || _polling) return;
+  void _schedule({bool immediate = false}) {
+    _timer?.cancel();
+    _syncSubscriptions();
+    for (final id in _readRetries.keys.toList()) {
+      if (!_foreground || !_canPoll || !_computers.any((c) => c.id == id)) {
+        _readRetries.remove(id)!.cancel();
+        _readFailures.remove(id);
+      }
+    }
+    if (!_canPoll) return;
+    if (immediate) _pendingReads.addAll(_computers.map((c) => c.id));
+    if (_polling) return;
+    if (_pendingReads.isNotEmpty) {
+      _timer = Timer(const Duration(milliseconds: 100), () {
+        final ids = Set<String>.of(_pendingReads);
+        _pendingReads.clear();
+        unawaited(pollNow(computerIds: ids));
+      });
+      return;
+    }
+    // Direct listeners follow upstream; cloud subscriptions never fall back to polling.
+    final direct = _computers
+        .where((c) => c.relay == null)
+        .map((c) => c.id)
+        .toSet();
+    if (direct.isNotEmpty && pollInterval != null) {
+      _timer = Timer(
+        pollInterval!,
+        () => unawaited(pollNow(computerIds: direct)),
+      );
+    }
+  }
+
+  Future<void> pollNow({Set<String>? computerIds}) async {
+    if (!_canPoll) return;
+    if (_polling) {
+      _pendingReads.addAll(computerIds ?? _computers.map((c) => c.id));
+      return;
+    }
     _timer?.cancel();
     _polling = true;
     final generation = _generation;
-    final computers = List.of(_computers);
+    final computers = _computers
+        .where((c) => computerIds == null || computerIds.contains(c.id))
+        .toList();
     try {
       await _configuration;
-      var count = 0;
+      _onlineComputers.retainAll(_computers.map((c) => c.id));
       // Each available worker immediately takes the next gateway.
       final remaining = computers.iterator;
       Future<void> pollWorker() async {
         while (_current(generation) && remaining.moveNext()) {
-          if (await _pollComputer(remaining.current, generation)) count++;
+          final computer = remaining.current;
+          final success = await _pollComputer(computer, generation);
+          if (!_current(generation)) return;
+          if (success != null) {
+            _readRetries.remove(computer.id)?.cancel();
+            _readFailures.remove(computer.id);
+          }
+          if (success == true) {
+            _onlineComputers.add(computer.id);
+          } else {
+            _onlineComputers.remove(computer.id);
+            if (success == null && computer.relay != null && _foreground) {
+              final failures = (_readFailures[computer.id] ?? 0) + 1;
+              _readFailures[computer.id] = failures;
+              _readRetries.remove(computer.id)?.cancel();
+              if (failures <= 6) {
+                _readRetries[computer.id] = Timer(
+                  Duration(seconds: (1 << failures).clamp(2, 30)),
+                  () {
+                    _readRetries.remove(computer.id);
+                    if (_canPoll &&
+                        _foreground &&
+                        _computers.contains(computer)) {
+                      _pendingReads.add(computer.id);
+                      _schedule();
+                    }
+                  },
+                );
+              }
+            }
+          }
         }
       }
 
@@ -306,12 +403,13 @@ class NotificationController extends ChangeNotifier {
       if (!_current(generation)) return;
       if (bridge.supported) await _persist();
       if (!_current(generation)) return;
-      online = count;
+      final changed = !checked || online != _onlineComputers.length;
+      online = _onlineComputers.length;
       checked = true;
-      if (bridge.supported) {
-        await bridge.updateStatus(online, computers.length);
+      if (changed && bridge.supported) {
+        await bridge.updateStatus(online, _computers.length);
       }
-      _notify();
+      if (changed) _notify();
     } catch (_) {
       if (_current(generation)) {
         message =
@@ -326,7 +424,7 @@ class NotificationController extends ChangeNotifier {
 
   bool _current(int generation) => _canPoll && generation == _generation;
 
-  Future<bool> _pollComputer(Computer computer, int generation) async {
+  Future<bool?> _pollComputer(Computer computer, int generation) async {
     try {
       final feed = await repository.notificationFeed(computer);
       final batch = feed.batch;
@@ -395,7 +493,7 @@ class NotificationController extends ChangeNotifier {
       return true;
     } catch (_) {
       // Never turn a failed background read into a write, login prompt, or a synthetic alert.
-      return false;
+      return null;
     }
   }
 
@@ -432,7 +530,25 @@ class NotificationController extends ChangeNotifier {
         return newest != 0 ? newest : b.id.compareTo(a.id);
       });
     if (inbox.length > 500) inbox = inbox.take(500).toList();
-    _notify();
+    final signature = jsonEncode(
+      inbox
+          .map(
+            (item) => [
+              item.id,
+              item.computerName,
+              item.title,
+              item.body,
+              item.createdAt.millisecondsSinceEpoch,
+              item.session?.id,
+              item.session?.environment,
+            ],
+          )
+          .toList(),
+    );
+    if (_inboxSignature != signature) {
+      _inboxSignature = signature;
+      _notify();
+    }
   }
 
   Future<void> setForeground(bool value) async {
@@ -493,6 +609,13 @@ class NotificationController extends ChangeNotifier {
     _disposed = true;
     ++_generation;
     _timer?.cancel();
+    for (final subscription in _subscriptions.values) {
+      unawaited(subscription.cancel());
+    }
+    _subscriptions.clear();
+    for (final retry in _readRetries.values) {
+      retry.cancel();
+    }
     bridge.dispose();
     super.dispose();
   }

@@ -137,4 +137,6 @@ abstract class CloudDiscoveryClient implements RustOpaqueInterface {
     origin: origin,
     accountId: accountId,
   );
+
+  Stream<String> watchChanges();
 }

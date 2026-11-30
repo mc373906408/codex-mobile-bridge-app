@@ -830,6 +830,17 @@ impl BridgeClient {
             })
             .await?)
     }
+    pub async fn watch_updates(
+        &self,
+        spec: String,
+        subscription_id: String,
+        sink: StreamSink<String>,
+    ) -> anyhow::Result<()> {
+        Ok(self
+            .engine
+            .watch_updates(spec, subscription_id, move |event| sink.add(event).is_ok())
+            .await?)
+    }
     pub async fn cancel_watch(&self, subscription_id: String) {
         self.engine.cancel(&subscription_id);
     }

@@ -48,10 +48,13 @@ extension BridgeInbox on BridgeViewModel {
       return;
     }
     _pendingNotification = null;
-    final generation = _connectionGeneration;
+    final generation = _connectionGeneration, selection = _selectionGeneration;
     try {
       final batch = await repository.notificationEvents(target!);
-      if (_disposed || generation != _connectionGeneration || !foreground) {
+      if (_disposed ||
+          generation != _connectionGeneration ||
+          selection != _selectionGeneration ||
+          !foreground) {
         return;
       }
       final event = batch.enabled && batch.scope == route.scope
@@ -74,7 +77,10 @@ extension BridgeInbox on BridgeViewModel {
         _notify();
       }
     } catch (value) {
-      if (generation == _connectionGeneration) reportError(value);
+      if (generation == _connectionGeneration &&
+          selection == _selectionGeneration) {
+        reportError(value);
+      }
     }
   }
 

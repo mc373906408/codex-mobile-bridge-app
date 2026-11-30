@@ -256,7 +256,7 @@ extension BridgeComputers on BridgeViewModel {
     if (_disposed || generation != _connectionGeneration || !foreground) return;
     await refreshPendingCreations();
     if (_disposed || generation != _connectionGeneration || !foreground) return;
-    _startActivityPolling();
+    _syncActivitySubscription();
     _clearRecoveredReadError(previousError);
     if (_connectionReadErrorRevision == previousError) {
       _connectionReadErrorRevision = null;

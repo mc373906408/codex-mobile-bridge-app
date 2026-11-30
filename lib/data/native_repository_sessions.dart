@@ -44,6 +44,42 @@ mixin _NativeSessions on _NativeBridgeState {
             return event;
           });
   @override
+  Stream<String> watchUpdates(Computer computer, Map<String, Object?> spec) {
+    final id = newId();
+    native.BridgeClient? client;
+    StreamSubscription<String>? subscription;
+    var cancelled = false;
+    late StreamController<String> controller;
+    controller = StreamController<String>(
+      onListen: () async {
+        try {
+          final opened = await _open(computer);
+          if (cancelled) return;
+          client = opened;
+          subscription = opened
+              .watchUpdates(spec: jsonEncode(spec), subscriptionId: id)
+              .listen(
+                controller.add,
+                onError: controller.addError,
+                onDone: controller.close,
+              );
+        } catch (error, stack) {
+          if (!cancelled) {
+            controller.addError(error, stack);
+            await controller.close();
+          }
+        }
+      },
+      onCancel: () async {
+        cancelled = true;
+        await client?.cancelWatch(subscriptionId: id);
+        await subscription?.cancel();
+      },
+    );
+    return controller.stream;
+  }
+
+  @override
   Future<void> cancelWatch(String computerId, String subscriptionId) async {
     await _clients[computerId]?.cancelWatch(subscriptionId: subscriptionId);
   }

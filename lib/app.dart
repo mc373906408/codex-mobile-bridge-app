@@ -83,7 +83,6 @@ class _BridgeAppState extends State<BridgeApp> with WidgetsBindingObserver {
       if (widget.cloudPush != null) widget.cloudPush!,
     ]);
     if (widget.notifications != null && widget.cloudPush != null) {
-      widget.cloudPush!.sharedFeed = true;
       widget.notifications!.deliverRelayBatch = widget.cloudPush!.deliverBatch;
     }
     _model.addListener(_modelChanged);
@@ -100,8 +99,8 @@ class _BridgeAppState extends State<BridgeApp> with WidgetsBindingObserver {
     if (!mounted || !_model.initialized) return;
     unawaited(_cloud?.initialize());
     _modelChanged();
-    await widget.notifications?.initialize();
     await widget.cloudPush?.initialize();
+    await widget.notifications?.initialize();
     if (!mounted) return;
     await widget.umengConsent?.initialize();
   }

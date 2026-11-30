@@ -653,159 +653,94 @@ async fn background_cancels_reads_without_stopping_the_remote_task() {
 }
 
 #[tokio::test]
-async fn changes_authentication_revocation_stops_the_subscription() {
-    let server = MockServer::start().await;
-    auth(&server, "sse").await;
-    let dir = tempfile::tempdir().unwrap();
-    let engine = Arc::new(
-        Engine::new(
-            Computer {
-                id: "pc-a".into(),
-                name: "Test".into(),
-                base_url: server.uri(),
-                connection_type: crate::api::types::ConnectionType::Direct,
-                relay: None,
-            },
-            dir.path().join("db.sqlite").to_str().unwrap(),
-            "Android",
-            None,
-        )
-        .unwrap(),
-    );
-    engine.transport.authenticate().await.unwrap();
-    mount_snapshot(&server, Provider::Codex).await;
+async fn cloud_updates_reject_revoked_authority_without_business_reads() {
+    let (server, _dir, engine, _) = setup(Provider::Codex).await;
     Mock::given(method("GET"))
-        .and(path(format!("/api/sessions/{SID}/changes")))
+        .and(path("/api/cloud/events"))
         .respond_with(ResponseTemplate::new(401).set_body_json(json!({"code":"unauthenticated"})))
         .expect(1)
         .mount(&server)
         .await;
-    let session = SessionRef {
-        entry: String::new(),
-        computer_id: "pc-a".into(),
-        provider: Provider::Codex,
-        environment: "local".into(),
-        id: SID.into(),
-    };
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let other = engine.clone();
-    let task = tokio::spawn(async move {
-        other
-            .watch(session, "sse-a".into(), move |event| tx.send(event).is_ok())
-            .await
-    });
-    let mut logged_out = false;
-    while let Some(event) = tokio::time::timeout(Duration::from_secs(2), rx.recv())
-        .await
-        .unwrap()
-    {
-        logged_out |= event.authentication_required;
-    }
-    task.await.unwrap().unwrap();
-    assert!(logged_out);
+    let result = engine
+        .watch_updates(
+            json!({"kind":"notifications"}).to_string(),
+            "events".into(),
+            |_| panic!("revoked event"),
+        )
+        .await;
+    assert!(matches!(result, Err(BridgeError::Unauthenticated)));
     assert!(engine.transport.export_credentials().unwrap().is_none());
 }
 
 #[tokio::test]
-async fn large_legacy_state_is_never_downloaded_for_a_paged_watch() {
-    for advertised in ["sse", "poll"] {
-        let (server, _dir, engine, mut session) = setup(Provider::Codex).await;
-        // Pin the exact remote execution host throughout both read routes.
-        session.environment = "remote-ssh-discovered:10.17.24.100".into();
-        Mock::given(method("GET"))
-            .and(path("/api/auth"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "authenticated":true,"csrf":"synthetic-csrf","draftIdentity":"gateway-a","transport":advertised
-            })))
-            .with_priority(1)
-            .mount(&server).await;
-        engine.transport.authenticate().await.unwrap();
-        let mut page = timeline();
-        page["meta"]["host"] = json!(session.environment);
-        Mock::given(method("GET"))
-            .and(path(format!("/api/sessions/{SID}/timeline")))
-            .and(query_param("host", session.environment.clone()))
-            .and(query_param("limit", "40"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(page))
-            .expect(2)
-            .mount(&server)
-            .await;
-        for action in ["events", "poll"] {
-            Mock::given(method("GET"))
-                .and(path(format!("/api/sessions/{SID}/{action}")))
-                .respond_with(
-                    ResponseTemplate::new(200)
-                        .set_body_raw("x".repeat(9 * 1024 * 1024), "text/event-stream"),
-                )
-                .expect(0)
-                .mount(&server)
-                .await;
-        }
-        Mock::given(method("GET"))
-            .and(path(format!("/api/sessions/{SID}/changes")))
-            .and(query_param("host", session.environment.clone()))
-            .and(query_param("after", "7"))
-            .and(query_param("epoch", "timeline-a"))
-            .and(query_param("start", "cursor-1"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "epoch":"new-epoch","sequence":8,"reset":true,"rows":[],
-                "meta":{"host":"wrong-host","draftAccountIdentity":"untrusted-delta"}
-            })))
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(500))
-            .expect(0)
-            .mount(&server)
-            .await;
-        let mut snapshots = Vec::new();
-        tokio::time::timeout(
-            Duration::from_secs(3),
-            engine.watch(session.clone(), "bounded-watch".into(), |event| {
-                assert!(event.message.is_empty(), "{}", event.message);
-                let snapshot = event.snapshot.unwrap();
-                assert_eq!(snapshot.session, session);
-                assert_eq!(snapshot.history.messages[0].text, "Synthetic answer");
-                snapshots.push(snapshot);
-                snapshots.len() < 2
-            }),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(snapshots.len(), 2);
-        assert_eq!(snapshots[0].account_identity, snapshots[1].account_identity);
-    }
-}
-
-#[tokio::test]
-async fn missing_changes_endpoint_uses_timed_pages_without_legacy_polling() {
+async fn outdated_watch_is_rejected_without_timed_pages_or_legacy_routes() {
     let (server, _dir, engine, session) = setup(Provider::Codex).await;
     mount_snapshot(&server, Provider::Codex).await;
-    Mock::given(method("GET"))
-        .and(path(format!("/api/sessions/{SID}/changes")))
-        .respond_with(ResponseTemplate::new(404).set_body_json(json!({"error":"missing"})))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let mut count = 0;
+    let mut snapshots = 0;
+    let mut rejected = false;
     tokio::time::timeout(
-        Duration::from_secs(8),
-        engine.watch(session, "old-gateway".into(), |event| {
-            assert!(event.message.is_empty(), "{}", event.message);
-            assert!(event.snapshot.is_some());
-            count += 1;
-            count < 3
+        Duration::from_secs(2),
+        engine.watch(session, "outdated".into(), |event| {
+            if event.snapshot.is_some() {
+                snapshots += 1;
+            } else {
+                rejected = event.message.contains("current conversation sync");
+            }
+            true
         }),
     )
     .await
     .unwrap()
     .unwrap();
+    assert_eq!(snapshots, 1);
+    assert!(rejected);
     let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r.url.path().ends_with("/timeline"))
+            .count(),
+        1
+    );
     assert!(requests.iter().all(|r| !r.url.path().ends_with("/events")
         && !r.url.path().ends_with("/poll")
+        && !r.url.path().ends_with("/changes")
         && r.method.as_str() == "GET"));
+}
+
+#[tokio::test]
+async fn cloud_update_burst_is_one_invalidation_and_does_not_read_business_data() {
+    let (server, _dir, engine, _) = setup(Provider::Codex).await;
+    Mock::given(method("GET"))
+        .and(path("/api/cloud/events"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            ": heartbeat\n\ndata: changed\n\ndata: changed\n\n",
+            "text/event-stream",
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut changes = 0;
+    let result = engine
+        .watch_updates(
+            json!({"kind":"notifications"}).to_string(),
+            "events".into(),
+            |_| {
+                changes += 1;
+                false
+            },
+        )
+        .await;
+    assert!(result.is_ok());
+    assert_eq!(changes, 1);
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|r| matches!(r.url.path(), "/api/auth" | "/api/cloud/events"))
+    );
 }
 
 #[tokio::test]
@@ -1084,47 +1019,50 @@ async fn approval_answers_preserve_numeric_ids_and_native_payloads() {
 
 #[tokio::test]
 async fn reused_subscription_id_can_still_be_cancelled_after_old_cleanup() {
-    let (server, _dir, engine, session) = setup(Provider::Codex).await;
-    mount_snapshot(&server, Provider::Codex).await;
+    let (server, _dir, engine, _) = setup(Provider::Codex).await;
     Mock::given(method("GET"))
-        .and(path(format!("/api/sessions/{SID}/poll")))
+        .and(path("/api/cloud/events"))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_delay(Duration::from_secs(20))
-                .set_body_json(json!({"state":null})),
+                .set_body_raw("data: changed\n\n", "text/event-stream"),
         )
         .mount(&server)
         .await;
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let first_engine = engine.clone();
-    let first_session = session.clone();
-    let first_tx = tx.clone();
-    let first = tokio::spawn(async move {
-        first_engine
-            .watch(first_session, "reused".into(), move |event| {
-                first_tx.send(event).is_ok()
-            })
-            .await
-    });
-    tokio::time::timeout(Duration::from_secs(2), rx.recv())
+    let mut tasks = Vec::new();
+    for count in 1..=2 {
+        let reader = engine.clone();
+        tasks.push(tokio::spawn(async move {
+            reader
+                .watch_updates(
+                    json!({"kind":"notifications"}).to_string(),
+                    "reused".into(),
+                    |_| panic!("cancelled read emitted"),
+                )
+                .await
+        }));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if server
+                    .received_requests()
+                    .await
+                    .unwrap()
+                    .iter()
+                    .filter(|r| r.url.path() == "/api/cloud/events")
+                    .count()
+                    >= count
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
         .await
-        .unwrap()
         .unwrap();
-    let second_engine = engine.clone();
-    let second = tokio::spawn(async move {
-        second_engine
-            .watch(session, "reused".into(), move |event| {
-                tx.send(event).is_ok()
-            })
-            .await
-    });
-    tokio::time::timeout(Duration::from_secs(2), rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    first.await.unwrap().unwrap();
+    }
+    tasks.remove(0).await.unwrap().unwrap();
     engine.cancel("reused");
-    tokio::time::timeout(Duration::from_secs(1), second)
+    tokio::time::timeout(Duration::from_secs(1), tasks.remove(0))
         .await
         .unwrap()
         .unwrap()

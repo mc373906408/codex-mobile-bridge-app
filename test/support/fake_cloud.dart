@@ -102,6 +102,8 @@ class FakeCloudVault implements CloudVault {
 }
 
 class FakeCloudApi implements CloudApi {
+  @override
+  Stream<String> directoryChanges(String raw, String origin, String accountId) => const Stream.empty();
   final capabilityOrigins = <String>[];
   final credentialOrigins = <String>[];
   final loginOrigins = <String>[];

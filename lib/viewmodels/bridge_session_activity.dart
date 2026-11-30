@@ -1,11 +1,70 @@
 part of 'bridge_view_model.dart';
 
 extension BridgeSessionActivity on BridgeViewModel {
-  void _startActivityPolling() {
-    _activityTimer ??= Timer.periodic(_activityPollInterval, (_) {
+  void _syncActivitySubscription() {
+    final target = computer;
+    final wanted =
+        !_disposed &&
+        foreground &&
+        listVisible &&
+        !loading &&
+        authenticated &&
+        target != null &&
+        sessions.isNotEmpty;
+    final hosts = <String, List<String>>{};
+    if (wanted) {
+      for (final row in sessions) {
+        if (!hosts.containsKey(row.session.environment) && hosts.length >= 20) {
+          continue;
+        }
+        final ids = hosts.putIfAbsent(row.session.environment, () => []);
+        if (ids.length < 500) ids.add(row.session.id);
+      }
+    }
+    final spec = <String, Object?>{
+      'kind': 'activity',
+      'provider': provider.name,
+      'entry': entry,
+      'hosts': hosts,
+    };
+    final key = wanted
+        ? '${target.id}:$_connectionGeneration:$_listGeneration:${jsonEncode(spec)}'
+        : null;
+    if (key == _activityWatchKey) return;
+    _directActivityTimer?.cancel();
+    _directActivityTimer = null;
+    unawaited(_activityWatch?.cancel());
+    _activityWatch = null;
+    _activityWatchKey = key;
+    if (key == null) return;
+    if (target!.connectionType == ConnectionType.direct) {
+      // Direct listeners follow current upstream, whose activity API is a read.
+      _directActivityTimer = Timer.periodic(
+        const Duration(seconds: 5),
+        (_) => unawaited(refreshSessionActivity()),
+      );
       unawaited(refreshSessionActivity());
-    });
-    unawaited(refreshSessionActivity());
+      return;
+    }
+    _activityWatch = ChangeSubscription(
+      () => repository.watchUpdates(target, spec),
+      () {
+        if (_activityWatchKey == key) unawaited(refreshSessionActivity());
+      },
+    );
+  }
+
+  void setPageVisibility({required bool list, required bool chat}) {
+    if (_disposed) return;
+    final resumeChat = chat && !chatVisible;
+    listVisible = list;
+    chatVisible = chat;
+    _syncActivitySubscription();
+    if (!chat) {
+      unawaited(_stopWatch());
+    } else if (resumeChat && foreground && authenticated && selected != null) {
+      _watchSession(selected!, _selectionGeneration);
+    }
   }
 
   Future<void> refreshSessionActivity() async {
@@ -13,17 +72,22 @@ extension BridgeSessionActivity on BridgeViewModel {
     if (_disposed ||
         target == null ||
         !foreground ||
+        !listVisible ||
         !authenticated ||
         loading ||
         sessions.isEmpty) {
       return;
     }
     final context = (_connectionGeneration, _listGeneration, provider, entry);
-    if (_activityInFlight == context) return;
+    if (_activityInFlight == context) {
+      _activityRequested = true;
+      return;
+    }
     _activityInFlight = context;
     bool current() =>
         !_disposed &&
         foreground &&
+        listVisible &&
         authenticated &&
         context == (_connectionGeneration, _listGeneration, provider, entry);
     final hosts = <String, List<String>>{};
@@ -68,10 +132,10 @@ extension BridgeSessionActivity on BridgeViewModel {
       _activityScope = scope;
       _activityContext = (_connectionGeneration, provider, entry);
       _activity = tracker;
-      if (changed) _saveActivity();
-      _notify();
-    } on UnsupportedError {
-      // Older repository implementations need not provide activity tracking.
+      if (changed) {
+        _saveActivity();
+        _notify();
+      }
     } catch (_) {
       if (current() &&
           _activityContext == (_connectionGeneration, provider, entry)) {
@@ -86,7 +150,13 @@ extension BridgeSessionActivity on BridgeViewModel {
         }
       }
     } finally {
-      if (_activityInFlight == context) _activityInFlight = null;
+      if (_activityInFlight == context) {
+        _activityInFlight = null;
+        if (_activityRequested) {
+          _activityRequested = false;
+          unawaited(refreshSessionActivity());
+        }
+      }
     }
   }
 

@@ -2,18 +2,10 @@ use super::*;
 
 const MAX_BACKOFF_SHIFT: u32 = 5;
 const BACKOFF_BASE_MILLISECONDS: u64 = 500;
-const ACTIVE_DESKTOP_POLL_SECONDS: u64 = 1;
-const IDLE_DESKTOP_POLL_SECONDS: u64 = 3;
 
 struct Subscription<'a> {
     session: &'a SessionRef,
     id: &'a str,
-}
-
-struct WatchStep<'a> {
-    session: &'a SessionRef,
-    id: &'a str,
-    use_changes: bool,
 }
 
 impl Engine {
@@ -37,7 +29,7 @@ impl Engine {
         Ok(())
     }
 
-    fn register_subscription(&self, id: &str) -> Arc<CancellationToken> {
+    pub(super) fn register_subscription(&self, id: &str) -> Arc<CancellationToken> {
         let token = Arc::new(CancellationToken::new());
         let previous = self
             .subscriptions
@@ -50,7 +42,7 @@ impl Engine {
         token
     }
 
-    fn unregister_subscription(&self, id: &str, token: &Arc<CancellationToken>) {
+    pub(super) fn unregister_subscription(&self, id: &str, token: &Arc<CancellationToken>) {
         let mut subscriptions = self.subscriptions.lock().unwrap();
         // Cancelling an old stream must not remove its replacement with the same ID.
         if subscriptions
@@ -67,16 +59,9 @@ impl Engine {
         emit: &mut (impl FnMut(GatewayEvent) -> bool + Send),
     ) {
         let mut failures = 0u32;
-        let mut use_changes = true;
         loop {
-            let step = WatchStep {
-                session: subscription.session,
-                id: subscription.id,
-                use_changes,
-            };
-            let error = match self.read_watch_step(step, emit).await {
-                Ok(supported) => {
-                    use_changes = supported;
+            let error = match self.read_watch_step(subscription, emit).await {
+                Ok(()) => {
                     failures = 0;
                     continue;
                 }
@@ -86,7 +71,16 @@ impl Engine {
                 break;
             }
             let offline = self.watch_unreachable(&error).await;
-            if !report_watch_error(subscription, &error, offline, emit) {
+            if !report_watch_error(subscription, &error, offline, emit)
+                || matches!(
+                    error,
+                    BridgeError::Protocol(_)
+                        | BridgeError::Http {
+                            status: 400 | 403 | 404 | 405 | 426 | 501,
+                            ..
+                        }
+                )
+            {
                 break;
             }
             failures = failures.saturating_add(1);
@@ -130,13 +124,32 @@ impl Engine {
 
     async fn read_watch_step(
         self: &Arc<Self>,
-        step: WatchStep<'_>,
+        step: &Subscription<'_>,
         emit: &mut (impl FnMut(GatewayEvent) -> bool + Send),
-    ) -> Result<bool> {
+    ) -> Result<()> {
+        if self.computer.connection_type == ConnectionType::Relay {
+            let spec = json!({"kind":"session", "provider":step.session.provider.slug(),
+                "entry":step.session.entry, "host":step.session.environment, "id":step.session.id})
+            .to_string();
+            // Subscribe before the first snapshot so changes during the read are retained.
+            let mut updates = self.open_updates(&spec).await?;
+            loop {
+                updates.next(&self.transport).await?;
+                let snapshot = self.view_snapshot(step.session).await?;
+                if !emit(GatewayEvent {
+                    subscription_id: step.id.into(),
+                    snapshot: Some(snapshot),
+                    authentication_required: false,
+                    message: String::new(),
+                    offline: false,
+                }) {
+                    return Err(BridgeError::Cancelled);
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
         let current = self.view_snapshot(step.session).await?;
-        let sequence = current.sequence;
         let epoch = current.history.epoch.clone();
-        let start = current.history.before.clone();
         let running = current.running;
         let sync_version = serde_json::from_str::<Value>(&current.metadata)
             .ok()
@@ -154,80 +167,36 @@ impl Engine {
         }) {
             return Err(BridgeError::Cancelled);
         }
-        if epoch == adapters::conversation_sync::EPOCH {
-            if let Some(version) = sync_version {
-                loop {
-                    let started = tokio::time::Instant::now();
-                    let params = if running {
-                        json!({"ifVersion":version})
-                    } else {
-                        json!({"ifVersion":version,"waitMs":8000})
-                    };
-                    let changed = adapters::conversation_sync::read(
-                        &self.transport,
-                        step.session,
-                        "watch",
-                        &params,
-                    )
-                    .await?;
-                    let minimum = Duration::from_millis(if running {
-                        500
-                    } else if changed["waitSupported"] == true {
-                        250
-                    } else {
-                        2400
-                    });
-                    tokio::time::sleep(minimum.saturating_sub(started.elapsed())).await;
-                    if changed["notModified"] != true || changed["version"] != version {
-                        break;
-                    }
-                }
-            } else {
-                tokio::time::sleep(Duration::from_millis(500)).await;
-            }
-            return Ok(step.use_changes);
+        if epoch != adapters::conversation_sync::EPOCH {
+            return Err(BridgeError::Protocol(
+                "The current conversation sync protocol is required".into(),
+            ));
         }
-        if step.session.provider == Provider::Codex {
-            if !step.use_changes || epoch.is_empty() {
-                // Older gateways still have bounded timeline pages. Never
-                // fall back to the full-history /events or /poll payloads.
-                tokio::time::sleep(Duration::from_secs(IDLE_DESKTOP_POLL_SECONDS)).await;
-                return Ok(false);
-            }
-            let (path, mut query) = adapters::route(step.session, "changes");
-            query.push(("after", sequence.to_string()));
-            query.push(("epoch", epoch));
-            if let Some(start) = start {
-                query.push(("start", start));
-            }
+        let version = sync_version
+            .ok_or_else(|| BridgeError::Protocol("Missing conversation version".into()))?;
+        loop {
             let started = tokio::time::Instant::now();
-            let supported = match self.transport.get(&path, &query).await {
-                Ok(_) => true,
-                Err(BridgeError::Http {
-                    status: 404 | 405 | 501,
-                    ..
-                }) => false,
-                Err(error) => return Err(error),
-            };
-            // /changes normally waits on the server. Bound the refresh rate
-            // even if a gateway repeatedly returns reset or an unchanged page.
-            let minimum = if supported {
-                Duration::from_millis(250)
+            let params = if running {
+                json!({"ifVersion":version})
             } else {
-                Duration::from_secs(IDLE_DESKTOP_POLL_SECONDS)
+                json!({"ifVersion":version,"waitMs":8000})
             };
+            let changed =
+                adapters::conversation_sync::read(&self.transport, step.session, "watch", &params)
+                    .await?;
+            let minimum = Duration::from_millis(if running {
+                500
+            } else if changed["waitSupported"] == true {
+                250
+            } else {
+                2400
+            });
             tokio::time::sleep(minimum.saturating_sub(started.elapsed())).await;
-            // Deltas are invalidations only. The next iteration re-reads a
-            // bounded snapshot and verifies its session/host/account authority.
-            return Ok(supported);
+            if changed["notModified"] != true || changed["version"] != version {
+                break;
+            }
         }
-        let seconds = if running {
-            ACTIVE_DESKTOP_POLL_SECONDS
-        } else {
-            IDLE_DESKTOP_POLL_SECONDS
-        };
-        tokio::time::sleep(Duration::from_secs(seconds)).await;
-        Ok(step.use_changes)
+        Ok(())
     }
 }
 

@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/fake_repository.dart';
+import 'support/fake_cloud.dart';
 
 const _id = '11111111-1111-4111-8111-111111111111';
 final _key = activityKey('local', _id);
@@ -33,6 +34,41 @@ Map<String, dynamic> activity({
 };
 
 void main() {
+  testWidgets(
+    'cloud activity reads only on changes while its list is visible',
+    (tester) async {
+      final repository = _ActivityRepository();
+      final model = BridgeViewModel(repository);
+      await model.initialize();
+      await model.selectComputer(cloudComputer(id: computerA.id));
+      await tester.pump();
+      final initial = repository.calls;
+      expect(initial, greaterThan(0));
+      await tester.pump(const Duration(minutes: 2));
+      expect(repository.calls, initial);
+      repository.updates = [activity(status: 'idle', result: 'completed')];
+      repository.changes.add('changed');
+      await tester.pump();
+      expect(repository.calls, initial + 1);
+      expect(model.sessionActivity(sessionA), SessionActivityKind.completed);
+      model.setPageVisibility(list: false, chat: false);
+      await tester.pump();
+      expect(repository.changes.hasListener, false);
+      repository.changes.add('changed');
+      await tester.pump(const Duration(minutes: 2));
+      expect(repository.calls, initial + 1);
+      model.setPageVisibility(list: true, chat: false);
+      await tester.pump();
+      expect(repository.calls, initial + 2);
+      await model.backToComputers();
+      await tester.pump();
+      expect(repository.changes.hasListener, false);
+      model.dispose();
+      await repository.changes.close();
+      await tester.pump();
+    },
+  );
+
   test('host-qualified running and completed states persist until viewed', () {
     final tracker = SessionActivityTracker();
     tracker.update([activity(), activity(host: 'ssh:lab')]);
@@ -96,38 +132,37 @@ void main() {
     },
   );
 
-  testWidgets(
-    'list polls activity, exposes status semantics and respects display setting',
-    (tester) async {
-      final repository = _ActivityRepository();
-      final model = BridgeViewModel(repository);
-      await model.initialize();
-      await model.selectComputer(computerA);
-      await tester.pumpWidget(
-        BridgeApp(repository: repository, viewModel: model),
-      );
-      await tester.pumpAndSettle();
-      expect(find.byTooltip('Running'), findsOneWidget);
-      repository.updates = [activity(status: 'idle', result: 'completed')];
-      await tester.pump(const Duration(seconds: 5));
-      await tester.pumpAndSettle();
-      expect(
-        model.sessionActivity(sessionA),
-        SessionActivityKind.completed,
-        reason:
-            'requests=${repository.calls}, foreground=${model.foreground}, loading=${model.loading}',
-      );
-      expect(find.byTooltip('Completed, unread'), findsOneWidget);
-      model.setPresentation('showActivity', false);
-      await tester.pumpAndSettle();
-      expect(find.byTooltip('Completed, unread'), findsNothing);
-      expect(repository.sends, 0);
-      expect(repository.resumedSessions, isEmpty);
-      await tester.pumpWidget(const SizedBox.shrink());
-      model.dispose();
-      await tester.pump();
-    },
-  );
+  testWidgets('visible direct list reads activity and respects display setting', (
+    tester,
+  ) async {
+    final repository = _ActivityRepository();
+    final model = BridgeViewModel(repository);
+    await model.initialize();
+    await model.selectComputer(computerA);
+    await tester.pumpWidget(
+      BridgeApp(repository: repository, viewModel: model),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Running'), findsOneWidget);
+    repository.updates = [activity(status: 'idle', result: 'completed')];
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(
+      model.sessionActivity(sessionA),
+      SessionActivityKind.completed,
+      reason:
+          'requests=${repository.calls}, foreground=${model.foreground}, loading=${model.loading}',
+    );
+    expect(find.byTooltip('Completed, unread'), findsOneWidget);
+    model.setPresentation('showActivity', false);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Completed, unread'), findsNothing);
+    expect(repository.sends, 0);
+    expect(repository.resumedSessions, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    model.dispose();
+    await tester.pump();
+  });
 
   test(
     'visible loaded chat clears unread; hidden selection keeps it',
@@ -151,7 +186,7 @@ void main() {
     },
   );
 
-  testWidgets('hidden chat tab retains completion until the chat is visible', (
+  testWidgets('hidden chat tab stops activity reads and list return refreshes', (
     tester,
   ) async {
     final repository = _ActivityRepository();
@@ -170,11 +205,24 @@ void main() {
     await tester.pumpAndSettle();
     await selectDestination(tester, 'settings');
     await tester.pumpAndSettle();
+    final reads = repository.calls;
     repository.updates = [activity(status: 'idle', result: 'completed')];
-    await tester.pump(const Duration(seconds: 5));
+    repository.changes.add('changed');
+    await tester.pump(const Duration(seconds: 30));
     await tester.pumpAndSettle();
-    expect(model.sessionActivity(sessionA), SessionActivityKind.completed);
+    expect(repository.calls, reads);
+    expect(model.sessionActivity(sessionA), SessionActivityKind.running);
+    await tester.runAsync(() => model.backToSessions());
     await selectDestination(tester, 'chats');
+    await tester.pumpAndSettle();
+    expect(
+      repository.calls,
+      greaterThan(reads),
+      reason:
+          'list=${model.listVisible}, selected=${model.selected}, foreground=${model.foreground}, loading=${model.loading}, auth=${model.authenticated}',
+    );
+    expect(model.sessionActivity(sessionA), SessionActivityKind.completed);
+    await tester.tap(find.text('A quieter workspace'));
     await tester.pumpAndSettle();
     expect(model.sessionActivity(sessionA), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -273,6 +321,16 @@ Future<BridgeViewModel> _model(_ActivityRepository repository) async {
 }
 
 class _ActivityRepository extends FakeRepository {
+  final changes = StreamController<String>.broadcast();
+  @override
+  Stream<String> watchUpdates(
+    Computer computer,
+    Map<String, Object?> spec,
+  ) async* {
+    yield 'changed';
+    yield* changes.stream;
+  }
+
   List<Map<String, dynamic>> updates = [activity()];
   String identity = 'account-a';
   Future<GatewayState>? next;

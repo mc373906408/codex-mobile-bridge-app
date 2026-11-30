@@ -13,7 +13,6 @@ class _Repository implements CloudPushRepository {
   bool accessAllowed = true;
   bool failRegistration = false;
   Completer<void>? registrationCompleted;
-  Completer<NotificationBatch>? pending;
 
   @override
   Future<bool> cloudAccountEnabled(Computer computer) async => enabled;
@@ -32,13 +31,6 @@ class _Repository implements CloudPushRepository {
     if (registrationCompleted?.isCompleted == false) {
       registrationCompleted!.complete();
     }
-  }
-
-  @override
-  Future<NotificationBatch> notificationEvents(Computer computer) async {
-    calls.add('read');
-    return pending?.future ??
-        NotificationBatch(scope: 'scope', enabled: true, events: const []);
   }
 
   @override
@@ -138,13 +130,42 @@ Computer _computer(String id, {ConnectionType type = ConnectionType.relay}) =>
     );
 
 void main() {
+  testWidgets('healthy push maintenance only renews the foreground lease', (
+    tester,
+  ) async {
+    final repository = _Repository();
+    final bridge = _Bridge(repository.calls);
+    final controller = CloudPushController(repository, bridge);
+    final computer = _computer('relay');
+    controller.configureAccount('fixture', foreground: true);
+    controller.configure([computer]);
+    await controller.initialize();
+    await controller.deliverBatch(
+      computer,
+      const NotificationBatch(scope: 'scope', enabled: true, events: []),
+    );
+    repository.calls.clear();
+    await tester.pump(const Duration(seconds: 30));
+    expect(repository.calls, ['heartbeat']);
+    controller.configureAccount('fixture', foreground: false);
+    await tester.pump();
+    repository.calls.clear();
+    await tester.pump(const Duration(minutes: 1));
+    expect(repository.calls, isEmpty);
+    controller.dispose();
+    await tester.pump();
+  });
+
   test(
     'a host mute withdraws its cloud registration and reuses the shared feed',
     () async {
       final repository = _Repository();
       final bridge = _Bridge(repository.calls);
-      final controller = CloudPushController(repository, bridge, interval: null)
-        ..sharedFeed = true;
+      final controller = CloudPushController(
+        repository,
+        bridge,
+        interval: null,
+      );
       addTearDown(controller.dispose);
       final computer = _computer('relay');
       controller.configure([computer], mutedComputerIds: {computer.id});
@@ -292,10 +313,9 @@ void main() {
   );
 
   test(
-    'explicit opt-out fences an in-flight read and removes the endpoint',
+    'explicit opt-out rejects a late shared batch and removes the endpoint',
     () async {
-      final repository = _Repository()
-        ..pending = Completer<NotificationBatch>();
+      final repository = _Repository();
       final bridge = _Bridge(repository.calls);
       final controller = CloudPushController(
         repository,
@@ -303,16 +323,14 @@ void main() {
         interval: null,
       );
       addTearDown(controller.dispose);
-      controller.configure([_computer('relay')]);
-      final initialization = controller.initialize();
-      while (!repository.calls.contains('read')) {
-        await Future<void>.delayed(Duration.zero);
-      }
+      final computer = _computer('relay');
+      controller.configure([computer]);
+      await controller.initialize();
       await controller.setConsent(false, 'cloud-notifications-v1');
-      repository.pending!.complete(
+      await controller.deliverBatch(
+        computer,
         NotificationBatch(scope: 'scope', enabled: true, events: const []),
       );
-      await initialization;
       await Future<void>.delayed(Duration.zero);
       expect(bridge.batches, 0);
       expect(repository.calls, contains('register:false'));
@@ -346,6 +364,10 @@ void main() {
       controller.configure([_computer('relay')]);
       await controller.initialize();
       expect(repository.calls.first, 'register:false');
+      await controller.deliverBatch(
+        _computer('relay'),
+        const NotificationBatch(scope: 'scope', enabled: true, events: []),
+      );
       expect(repository.calls, contains('commit'));
       expect(repository.calls.last, 'heartbeat');
     },
@@ -367,9 +389,12 @@ void main() {
         _computer('direct', type: ConnectionType.direct),
       ]);
       await controller.initialize();
+      await controller.deliverBatch(
+        _computer('relay'),
+        const NotificationBatch(scope: 'scope', enabled: true, events: []),
+      );
       expect(repository.calls, [
         'register:true',
-        'read',
         'commit',
         'ack:durable-receipt',
         'mark',
@@ -391,7 +416,14 @@ void main() {
       addTearDown(controller.dispose);
       controller.configure([_computer('relay')]);
       await controller.initialize();
-      expect(repository.calls, ['register:true', 'read', 'commit']);
+      await expectLater(
+        controller.deliverBatch(
+          _computer('relay'),
+          const NotificationBatch(scope: 'scope', enabled: true, events: []),
+        ),
+        throwsStateError,
+      );
+      expect(repository.calls, ['register:true', 'commit']);
     },
   );
 
@@ -410,10 +442,7 @@ void main() {
       hasLength(6),
     );
     expect(repository.calls, contains('ack:extension-receipt'));
-    expect(
-      repository.calls.where((call) => call == 'heartbeat'),
-      hasLength(10),
-    );
+    expect(repository.calls, isNot(contains('heartbeat')));
   });
 
   test(
@@ -516,31 +545,20 @@ void main() {
     },
   );
 
-  test(
-    'configuration changes discard an in-flight source before receipt storage',
-    () async {
-      final repository = _Repository()
-        ..pending = Completer<NotificationBatch>();
-      final bridge = _Bridge(repository.calls);
-      final controller = CloudPushController(
-        repository,
-        bridge,
-        interval: null,
-      );
-      addTearDown(controller.dispose);
-      controller.configure([_computer('relay')]);
-      final initialization = controller.initialize();
-      while (!repository.calls.contains('read')) {
-        await Future<void>.delayed(Duration.zero);
-      }
-      controller.configure([]);
-      repository.pending!.complete(
-        NotificationBatch(scope: 'scope', enabled: true, events: const []),
-      );
-      await initialization;
-      await Future<void>.delayed(Duration.zero);
-      expect(bridge.batches, 0);
-      expect(repository.calls, isNot(contains('heartbeat')));
-    },
-  );
+  test('removed computers cannot deliver a late shared batch', () async {
+    final repository = _Repository();
+    final bridge = _Bridge(repository.calls);
+    final controller = CloudPushController(repository, bridge, interval: null);
+    addTearDown(controller.dispose);
+    controller.configure([_computer('relay')]);
+    await controller.initialize();
+    controller.configure([]);
+    await controller.deliverBatch(
+      _computer('relay'),
+      NotificationBatch(scope: 'scope', enabled: true, events: const []),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(bridge.batches, 0);
+    expect(repository.calls, isNot(contains('heartbeat')));
+  });
 }

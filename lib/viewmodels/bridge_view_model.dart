@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import '../data/change_subscription.dart';
+
 import 'package:flutter/foundation.dart';
 
 import '../data/bridge_repository.dart';
@@ -239,8 +241,11 @@ class BridgeViewModel extends ChangeNotifier {
   }
 
   final Map<String, String> _readAccounts = {};
-  final _activityPollInterval = const Duration(seconds: 5);
-  Timer? _activityTimer;
+  ChangeSubscription? _activityWatch;
+  String? _activityWatchKey;
+  Timer? _directActivityTimer;
+  bool listVisible = true, chatVisible = true;
+  bool _activityRequested = false;
   (int, int, Provider, String)? _activityInFlight;
   (int, Provider, String)? _activityContext;
   String? _activityScope;
@@ -640,7 +645,8 @@ class BridgeViewModel extends ChangeNotifier {
     unawaited(_connectionWatch?.cancel());
     _draftTimer?.cancel();
     _searchTimer?.cancel();
-    _activityTimer?.cancel();
+    _directActivityTimer?.cancel();
+    unawaited(_activityWatch?.cancel());
     _offlineTimer?.cancel();
     _archiveTimer?.cancel();
     unawaited(flushDraft());
