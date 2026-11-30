@@ -46,7 +46,7 @@ void main() {
     bridge = FakeNotificationBridge();
     current = batch(['historical']);
     repository.onNotificationEvents = (_) async => current;
-    controller = NotificationController(repository, bridge, pollInterval: null);
+    controller = NotificationController(repository, bridge);
     controller.updateConfiguration([computerA], 'zh');
     await controller.initialize();
   });
@@ -54,7 +54,7 @@ void main() {
 
   Future<void> recreateController() async {
     controller.dispose();
-    controller = NotificationController(repository, bridge, pollInterval: null);
+    controller = NotificationController(repository, bridge);
     controller.updateConfiguration([computerA], 'zh');
     await controller.initialize();
   }
@@ -128,11 +128,7 @@ void main() {
             ),
         ];
       };
-      final controller = NotificationController(
-        repository,
-        bridge,
-        pollInterval: null,
-      );
+      final controller = NotificationController(repository, bridge);
       controller.updateConfiguration(
         [computerA, computerB],
         'en',
@@ -180,11 +176,7 @@ void main() {
       current = batch(['historical', 'received']);
       await controller.pollNow();
       controller.dispose();
-      controller = NotificationController(
-        repository,
-        bridge,
-        pollInterval: null,
-      );
+      controller = NotificationController(repository, bridge);
       controller.updateConfiguration([computerA], 'zh');
       await controller.initialize();
       current = batch(['historical', 'received', 'missed-while-away']);
@@ -474,7 +466,7 @@ void main() {
     controller.dispose();
     bridge.ledger = '{broken';
     bridge.current = const NotificationState(running: true, allowed: true);
-    controller = NotificationController(repository, bridge, pollInterval: null);
+    controller = NotificationController(repository, bridge);
     controller.updateConfiguration([computerA], 'zh');
     await controller.initialize();
     await controller.pollNow();

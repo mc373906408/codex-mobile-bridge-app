@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:xterm/xterm.dart';
 
 import '../../data/bridge_repository.dart';
+import '../../data/change_subscription.dart';
 import 'common.dart';
 import 'terminal_cursor.dart';
 
@@ -45,9 +46,12 @@ class _TerminalPanelState extends State<TerminalPanel>
       available = false,
       commandMode = false,
       busy = false,
-      polling = false,
+      reading = false,
       inputBlocked = false;
-  Timer? timer, resizeTimer;
+  bool outputDirty = false;
+  Timer? resizeTimer;
+  ChangeSubscription? outputWatch;
+  String? watchedId;
   Future<void> inputTail = Future<void>.value();
   String get handleKey => jsonEncode([
     widget.scope.model.sessionKey(widget.scope.session),
@@ -95,16 +99,16 @@ class _TerminalPanelState extends State<TerminalPanel>
     super.didUpdateWidget(oldWidget);
     if (widget.active == oldWidget.active) return;
     if (widget.active) {
-      schedule();
+      watchOutput();
     } else {
-      timer?.cancel();
+      stopOutput();
       resizeTimer?.cancel();
     }
   }
 
   @override
   void dispose() {
-    timer?.cancel();
+    stopOutput();
     resizeTimer?.cancel();
     widget.scope.model.removeListener(preferenceChanged);
     input.removeListener(clearCompletion);
@@ -117,7 +121,10 @@ class _TerminalPanelState extends State<TerminalPanel>
   }
 
   void preferenceChanged() {
-    if (mounted) setState(() {});
+    if (mounted) {
+      if (!widget.scope.current) stopOutput();
+      setState(() {});
+    }
   }
 
   double get fontSize =>
@@ -150,15 +157,13 @@ class _TerminalPanelState extends State<TerminalPanel>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    timer?.cancel();
+    stopOutput();
     if (state == AppLifecycleState.resumed && widget.active && id.isNotEmpty) {
-      timer = Timer(const Duration(seconds: 1), () async {
-        if (running) {
-          schedule();
-        } else {
-          await inspect();
-        }
-      });
+      if (running) {
+        watchOutput();
+      } else {
+        unawaited(inspect());
+      }
     }
   }
 
@@ -193,7 +198,7 @@ class _TerminalPanelState extends State<TerminalPanel>
           });
           if (mounted && id == existing) {
             apply(recovered);
-            schedule();
+            watchOutput();
           }
         } else if (available &&
             !commandMode &&
@@ -261,7 +266,7 @@ class _TerminalPanelState extends State<TerminalPanel>
     } finally {
       if (mounted) {
         setState(() => busy = false);
-        schedule();
+        watchOutput();
       }
     }
   }
@@ -291,32 +296,84 @@ class _TerminalPanelState extends State<TerminalPanel>
       }
     });
     widget.onConnectionState?.call(running ? 'connected' : 'exited');
+    if (!running) stopOutput();
   }
 
-  void schedule() {
-    timer?.cancel();
-    if (mounted && widget.active && running && widget.scope.current) {
-      timer = Timer(const Duration(milliseconds: 250), poll);
+  void stopOutput() {
+    unawaited(outputWatch?.cancel());
+    outputWatch = null;
+    watchedId = null;
+    outputDirty = false;
+  }
+
+  void watchOutput() {
+    final scope = widget.scope, computer = scope.model.computer;
+    if (!mounted ||
+        !widget.active ||
+        !running ||
+        busy ||
+        !scope.current ||
+        computer == null) {
+      stopOutput();
+      return;
     }
+    if (watchedId == id) return;
+    stopOutput();
+    final handle = id, session = scope.session;
+    watchedId = handle;
+    outputWatch = ChangeSubscription(
+      () => scope.model.repository.watchUpdates(computer, {
+        'kind': 'terminal',
+        'provider': session.provider.name,
+        'entry': session.entry,
+        'host': session.environment,
+        'id': session.id,
+        'terminal': handle,
+        'mode': commandMode ? 'command' : 'pty',
+      }),
+      () => unawaited(readOutput()),
+      failed: (error) {
+        if (mounted && watchedId == handle && scope.current) {
+          setState(() => status = businessError(context, error));
+        }
+      },
+    );
   }
 
-  Future<void> poll() async {
-    if (polling || !widget.active || !running || !widget.scope.current) return;
-    polling = true;
-    final terminalId = id;
+  Future<void> readOutput() async {
+    outputDirty = true;
+    if (reading) return;
+    reading = true;
     try {
-      final data = await widget.scope.read(SessionResource.terminal, {
-        'id': terminalId,
-        'after': cursor,
-        'waitMs': 1000,
-        'mode': commandMode ? 'command' : 'pty',
-      });
-      if (id == terminalId) apply(data);
-    } catch (e) {
-      if (mounted) setState(() => status = businessError(context, e));
+      while (outputDirty &&
+          mounted &&
+          widget.active &&
+          !busy &&
+          watchedId == id &&
+          running &&
+          widget.scope.current) {
+        outputDirty = false;
+        final watch = outputWatch, terminalId = id;
+        try {
+          final data = await widget.scope.read(SessionResource.terminal, {
+            'id': terminalId,
+            'after': cursor,
+            'mode': commandMode ? 'command' : 'pty',
+          });
+          if (mounted &&
+              identical(watch, outputWatch) &&
+              id == terminalId &&
+              widget.scope.current) {
+            apply(data);
+          }
+        } catch (e) {
+          if (mounted && identical(watch, outputWatch)) {
+            setState(() => status = businessError(context, e));
+          }
+        }
+      }
     } finally {
-      polling = false;
-      schedule();
+      reading = false;
     }
   }
 
@@ -524,7 +581,7 @@ class _TerminalPanelState extends State<TerminalPanel>
       return;
     }
     setState(() => busy = true);
-    timer?.cancel();
+    stopOutput();
     try {
       await inputTail;
       final result = await widget.scope.write(SessionCommand.terminal, {
@@ -538,7 +595,7 @@ class _TerminalPanelState extends State<TerminalPanel>
     } finally {
       if (mounted) {
         setState(() => busy = false);
-        schedule();
+        watchOutput();
       }
     }
   }
@@ -633,7 +690,7 @@ class _TerminalPanelState extends State<TerminalPanel>
   Future<void> restart() async {
     if (busy || running || inputBlocked || !widget.scope.current) return;
     setState(() => busy = true);
-    timer?.cancel();
+    stopOutput();
     try {
       await inputTail;
       if (id.isNotEmpty) {
@@ -730,7 +787,7 @@ class _TerminalPanelState extends State<TerminalPanel>
           );
         }
       }
-      timer?.cancel();
+      stopOutput();
       await widget.scope.model.saveTerminalHandle(handleKey, null);
       if (mounted) {
         setState(() {

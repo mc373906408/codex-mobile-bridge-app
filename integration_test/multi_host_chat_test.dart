@@ -54,11 +54,7 @@ void main() {
       await model.selectComputer(computerA);
       await model.openSession(sessionA);
       final system = FakeNotificationBridge()..backgroundListening = false;
-      final alerts = NotificationController(
-        repository,
-        system,
-        pollInterval: null,
-      );
+      final alerts = NotificationController(repository, system);
       await tester.pumpWidget(
         BridgeApp(
           repository: repository,

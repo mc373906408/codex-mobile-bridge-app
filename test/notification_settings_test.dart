@@ -16,11 +16,7 @@ void main() {
     tester,
   ) async {
     final bridge = FakeNotificationBridge();
-    final controller = NotificationController(
-      FakeRepository(),
-      bridge,
-      pollInterval: null,
-    );
+    final controller = NotificationController(FakeRepository(), bridge);
     await tester.pumpWidget(
       BridgeApp(repository: controller.repository, notifications: controller),
     );
@@ -80,11 +76,7 @@ void main() {
         ],
       );
       final bridge = FakeNotificationBridge();
-      final controller = NotificationController(
-        repository,
-        bridge,
-        pollInterval: null,
-      );
+      final controller = NotificationController(repository, bridge);
       await tester.pumpWidget(
         BridgeApp(repository: repository, notifications: controller),
       );
@@ -115,11 +107,7 @@ void main() {
         final repository = FakeRepository();
         final model = BridgeViewModel(repository);
         await model.initialize();
-        final controller = NotificationController(
-          repository,
-          bridge,
-          pollInterval: null,
-        );
+        final controller = NotificationController(repository, bridge);
         await controller.initialize();
         await tester.pumpWidget(
           MaterialApp(

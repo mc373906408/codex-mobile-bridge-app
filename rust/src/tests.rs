@@ -616,18 +616,13 @@ async fn pairing_expiry_and_revocation_clear_authority() {
 async fn background_cancels_reads_without_stopping_the_remote_task() {
     let (server, _dir, engine, session) = setup(Provider::Codex).await;
     mount_snapshot(&server, Provider::Codex).await;
-    Mock::given(method("GET"))
-        .and(path(format!("/api/sessions/{SID}/changes")))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_delay(Duration::from_secs(10))
-                .set_body_json(json!({"state":null})),
-        )
-        .mount(&server)
-        .await;
     Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(500))
-        .expect(0)
+        .and(path("/api/cloud/events"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            "data: {\"changed\":[0],\"unavailable\":[]}\n\n",
+            "text/event-stream",
+        ))
+        .expect(1)
         .mount(&server)
         .await;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -650,12 +645,20 @@ async fn background_cancels_reads_without_stopping_the_remote_task() {
         .unwrap()
         .unwrap()
         .unwrap();
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|r| r.method.as_str() != "POST" || r.url.path() == "/api/cloud/events")
+    );
 }
 
 #[tokio::test]
 async fn cloud_updates_reject_revoked_authority_without_business_reads() {
     let (server, _dir, engine, _) = setup(Provider::Codex).await;
-    Mock::given(method("GET"))
+    Mock::given(method("POST"))
         .and(path("/api/cloud/events"))
         .respond_with(ResponseTemplate::new(401).set_body_json(json!({"code":"unauthenticated"})))
         .expect(1)
@@ -675,7 +678,14 @@ async fn cloud_updates_reject_revoked_authority_without_business_reads() {
 #[tokio::test]
 async fn outdated_watch_is_rejected_without_timed_pages_or_legacy_routes() {
     let (server, _dir, engine, session) = setup(Provider::Codex).await;
-    mount_snapshot(&server, Provider::Codex).await;
+    Mock::given(method("POST"))
+        .and(path("/api/cloud/events"))
+        .respond_with(
+            ResponseTemplate::new(404).set_body_json(json!({"error":"Subscriptions unavailable"})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
     let mut snapshots = 0;
     let mut rejected = false;
     tokio::time::timeout(
@@ -684,7 +694,7 @@ async fn outdated_watch_is_rejected_without_timed_pages_or_legacy_routes() {
             if event.snapshot.is_some() {
                 snapshots += 1;
             } else {
-                rejected = event.message.contains("current conversation sync");
+                rejected = event.message.contains("Subscriptions unavailable");
             }
             true
         }),
@@ -692,29 +702,23 @@ async fn outdated_watch_is_rejected_without_timed_pages_or_legacy_routes() {
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(snapshots, 1);
+    assert_eq!(snapshots, 0);
     assert!(rejected);
     let requests = server.received_requests().await.unwrap();
-    assert_eq!(
+    assert!(
         requests
             .iter()
-            .filter(|r| r.url.path().ends_with("/timeline"))
-            .count(),
-        1
+            .all(|r| matches!(r.url.path(), "/api/auth" | "/api/cloud/events"))
     );
-    assert!(requests.iter().all(|r| !r.url.path().ends_with("/events")
-        && !r.url.path().ends_with("/poll")
-        && !r.url.path().ends_with("/changes")
-        && r.method.as_str() == "GET"));
 }
 
 #[tokio::test]
 async fn cloud_update_burst_is_one_invalidation_and_does_not_read_business_data() {
     let (server, _dir, engine, _) = setup(Provider::Codex).await;
-    Mock::given(method("GET"))
+    Mock::given(method("POST"))
         .and(path("/api/cloud/events"))
         .respond_with(ResponseTemplate::new(200).set_body_raw(
-            ": heartbeat\n\ndata: changed\n\ndata: changed\n\n",
+            ": heartbeat\n\ndata: {\"changed\":[0],\"unavailable\":[]}\n\ndata: {\"changed\":[0],\"unavailable\":[]}\n\n",
             "text/event-stream",
         ))
         .expect(1)
@@ -1020,12 +1024,15 @@ async fn approval_answers_preserve_numeric_ids_and_native_payloads() {
 #[tokio::test]
 async fn reused_subscription_id_can_still_be_cancelled_after_old_cleanup() {
     let (server, _dir, engine, _) = setup(Provider::Codex).await;
-    Mock::given(method("GET"))
+    Mock::given(method("POST"))
         .and(path("/api/cloud/events"))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_delay(Duration::from_secs(20))
-                .set_body_raw("data: changed\n\n", "text/event-stream"),
+                .set_body_raw(
+                    "data: {\"changed\":[0],\"unavailable\":[]}\n\n",
+                    "text/event-stream",
+                ),
         )
         .mount(&server)
         .await;

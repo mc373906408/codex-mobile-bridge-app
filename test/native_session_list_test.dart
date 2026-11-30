@@ -39,7 +39,7 @@ void main() {
       );
       final repo = _NativeFeeds();
       final system = FakeNotificationBridge();
-      final alerts = NotificationController(repo, system, pollInterval: null);
+      final alerts = NotificationController(repo, system);
       final servers = <HttpServer>[];
       final computers = <Computer>[];
       final eventReads = [0, 0];

@@ -31,23 +31,12 @@ extension BridgeSessionActivity on BridgeViewModel {
         ? '${target.id}:$_connectionGeneration:$_listGeneration:${jsonEncode(spec)}'
         : null;
     if (key == _activityWatchKey) return;
-    _directActivityTimer?.cancel();
-    _directActivityTimer = null;
     unawaited(_activityWatch?.cancel());
     _activityWatch = null;
     _activityWatchKey = key;
     if (key == null) return;
-    if (target!.connectionType == ConnectionType.direct) {
-      // Direct listeners follow current upstream, whose activity API is a read.
-      _directActivityTimer = Timer.periodic(
-        const Duration(seconds: 5),
-        (_) => unawaited(refreshSessionActivity()),
-      );
-      unawaited(refreshSessionActivity());
-      return;
-    }
     _activityWatch = ChangeSubscription(
-      () => repository.watchUpdates(target, spec),
+      () => repository.watchUpdates(target!, spec),
       () {
         if (_activityWatchKey == key) unawaited(refreshSessionActivity());
       },

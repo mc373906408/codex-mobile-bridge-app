@@ -1405,15 +1405,19 @@ impl Relay {
         headers: &std::collections::BTreeMap<String, String>,
     ) -> Result<Response> {
         let body = crate::transport::request_body(&method, body)?;
-        let event = method == Method::GET
-            && path
-                .split('?')
-                .next()
-                .is_some_and(|p| p.ends_with("/events") && p != "/api/mobile/events");
+        let event = (method == Method::POST && path == "/api/cloud/events")
+            || method == Method::GET
+                && path
+                    .split('?')
+                    .next()
+                    .is_some_and(|p| p.ends_with("/events") && p != "/api/mobile/events");
         let mut channel = self
             .session()
             .await?
-            .open_request(!matches!(method, Method::GET | Method::HEAD), event)
+            .open_request(
+                !event && !matches!(method, Method::GET | Method::HEAD),
+                event,
+            )
             .await?;
         if body.len() > 1024 * 1024
             || ["/files/", "/upload", "/download"]

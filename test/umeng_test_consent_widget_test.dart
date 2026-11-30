@@ -49,7 +49,6 @@ void main() {
       final notifications = NotificationController(
         repository,
         FakeNotificationBridge(),
-        pollInterval: null,
       );
       final bridge = FakeUmengTestConsentBridge();
       final controller = await launch(
@@ -340,7 +339,6 @@ void main() {
       final notifications = NotificationController(
         repository,
         notificationBridge,
-        pollInterval: null,
       );
       await launch(
         tester,

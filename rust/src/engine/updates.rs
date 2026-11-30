@@ -37,10 +37,19 @@ fn take_changed(buffer: &mut Vec<u8>) -> Result<bool> {
             .strip_suffix(b"\r")
             .unwrap_or(&line[..line.len() - 1])
         {
-            b"data: changed" => changed = true,
             b"" => {}
             line if line.starts_with(b":") => {}
-            _ => return Err(BridgeError::Protocol("Invalid cloud event".into())),
+            line if line.starts_with(b"data: ") => {
+                let value: Value = serde_json::from_slice(&line[6..])?;
+                if value["unavailable"] == json!([0]) {
+                    return Err(BridgeError::Network);
+                }
+                if value["changed"] != json!([0]) {
+                    return Err(BridgeError::Protocol("Invalid update event".into()));
+                }
+                changed = true;
+            }
+            _ => return Err(BridgeError::Protocol("Invalid update event".into())),
         }
     }
     Ok(changed)
@@ -54,7 +63,15 @@ impl Engine {
         let value: Value = serde_json::from_str(spec)?;
         if !matches!(
             value["kind"].as_str(),
-            Some("notifications" | "activity" | "session")
+            Some(
+                "notifications"
+                    | "activity"
+                    | "session"
+                    | "terminal"
+                    | "queue"
+                    | "list"
+                    | "clients"
+            )
         ) {
             return Err(BridgeError::Invalid("Invalid subscription".into()));
         }
@@ -65,17 +82,17 @@ impl Engine {
         let response = self
             .transport
             .request(
-                Method::GET,
+                Method::POST,
                 "/api/cloud/events",
-                &[("spec", spec.into())],
-                None,
-                "",
+                &[],
+                Some(serde_json::to_vec(&json!({"specs":[value]}))?),
+                "application/json",
             )
             .await?;
         if !response.status().is_success() {
             Transport::decode(response).await?;
             return Err(BridgeError::Protocol(
-                "Cloud subscription unavailable".into(),
+                "Gateway subscription unavailable".into(),
             ));
         }
         if !response
@@ -85,7 +102,7 @@ impl Engine {
             .is_some_and(|v| v.starts_with("text/event-stream"))
         {
             return Err(BridgeError::Protocol(
-                "Invalid cloud subscription response".into(),
+                "Invalid subscription response".into(),
             ));
         }
         Ok(Updates {
@@ -122,9 +139,11 @@ mod tests {
     use super::*;
     #[test]
     fn chunks_heartbeats_and_bursts_do_not_create_extra_reads() {
-        let mut data = b": heartbeat\n\ndata: cha".to_vec();
+        let mut data = b": heartbeat\n\ndata: {\"chan".to_vec();
         assert!(!take_changed(&mut data).unwrap());
-        data.extend_from_slice(b"nged\r\n\ndata: changed\n\n");
+        data.extend_from_slice(
+            b"ged\":[0],\"unavailable\":[]}\r\n\ndata: {\"changed\":[0],\"unavailable\":[]}\n\n",
+        );
         assert!(take_changed(&mut data).unwrap());
         assert!(!take_changed(&mut data).unwrap());
         assert!(data.is_empty());

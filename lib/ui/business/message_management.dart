@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge.dart';
 
 import '../../data/bridge_repository.dart';
+import '../../data/change_subscription.dart';
 import 'common.dart';
 
 Future<void> openMessageManagement(
@@ -47,7 +48,7 @@ class _MessageQueueState extends State<MessageQueuePage> {
   Object? persistedEditor;
   Object? error;
   bool busy = false, dragging = false, reading = false, reloadAfterRead = false;
-  Timer? nativeRefresh;
+  ChangeSubscription? nativeRefresh;
   DateTime? lastScroll;
   int generation = 0;
   SessionBusiness get scope => widget.scope;
@@ -75,7 +76,7 @@ class _MessageQueueState extends State<MessageQueuePage> {
   @override
   void dispose() {
     generation++;
-    nativeRefresh?.cancel();
+    unawaited(nativeRefresh?.cancel());
     text.dispose();
     scroll.dispose();
     super.dispose();
@@ -160,13 +161,27 @@ class _MessageQueueState extends State<MessageQueuePage> {
       }
       await scope.model.refreshPending(scope.snapshot);
       if (!current || request != generation || dragging || busy) return;
-      if (result.containsKey('nativeQueue')) {
-        nativeRefresh ??= Timer.periodic(
-          const Duration(seconds: 3),
-          (_) => load(passive: true),
+      final computer = scope.model.computer;
+      if (result.containsKey('nativeQueue') && computer != null) {
+        final session = scope.session;
+        nativeRefresh ??= ChangeSubscription(
+          () => scope.model.repository.watchUpdates(computer, {
+            'kind': 'queue',
+            'provider': session.provider.name,
+            'entry': session.entry,
+            'host': session.environment,
+            'id': session.id,
+          }),
+          () {
+            if (reading) {
+              reloadAfterRead = true;
+            } else {
+              unawaited(load(passive: true));
+            }
+          },
         );
       } else {
-        nativeRefresh?.cancel();
+        unawaited(nativeRefresh?.cancel());
         nativeRefresh = null;
       }
       if (editor case final saved?) {
@@ -199,7 +214,7 @@ class _MessageQueueState extends State<MessageQueuePage> {
       reading = false;
       if (reloadAfterRead && current && !busy) {
         reloadAfterRead = false;
-        await load();
+        await load(passive: !afterWrite);
       }
     }
   }

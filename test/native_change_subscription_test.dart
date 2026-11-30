@@ -49,7 +49,7 @@ void main() {
             'text',
             'event-stream',
           );
-          request.response.write('data: changed\n\n');
+          request.response.write('data: {"changed":[0],"unavailable":[]}\n\n');
           await request.response.flush();
           await release.future;
           await request.response.close();
@@ -84,7 +84,7 @@ void main() {
         await eventResponse!.flush();
         await Future<void>.delayed(const Duration(milliseconds: 100));
         expect(events, ['changed']);
-        eventResponse!.write('data: changed\n\n');
+        eventResponse!.write('data: {"changed":[0],"unavailable":[]}\n\n');
         await eventResponse!.flush();
         for (var i = 0; i < 100 && events.length < 2; i++) {
           await Future<void>.delayed(const Duration(milliseconds: 10));
@@ -95,7 +95,7 @@ void main() {
             .timeout(const Duration(seconds: 1));
         await subscription.cancel();
         expect(paths.where((p) => p.endsWith('/api/cloud/events')).length, 1);
-        expect(paths.every((p) => p.startsWith('GET ')), isTrue);
+        expect(paths, ['GET /api/auth', 'POST /api/cloud/events']);
       } finally {
         await client.pause();
         await subscription.cancel();

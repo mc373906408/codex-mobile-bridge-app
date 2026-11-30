@@ -173,7 +173,6 @@ void main() {
     final notifications = NotificationController(
       repository,
       FakeNotificationBridge(),
-      pollInterval: null,
     );
     await tester.pumpWidget(
       BridgeApp(

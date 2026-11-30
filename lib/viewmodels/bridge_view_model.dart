@@ -243,7 +243,6 @@ class BridgeViewModel extends ChangeNotifier {
   final Map<String, String> _readAccounts = {};
   ChangeSubscription? _activityWatch;
   String? _activityWatchKey;
-  Timer? _directActivityTimer;
   bool listVisible = true, chatVisible = true;
   bool _activityRequested = false;
   (int, int, Provider, String)? _activityInFlight;
@@ -645,7 +644,6 @@ class BridgeViewModel extends ChangeNotifier {
     unawaited(_connectionWatch?.cancel());
     _draftTimer?.cancel();
     _searchTimer?.cancel();
-    _directActivityTimer?.cancel();
     unawaited(_activityWatch?.cancel());
     _offlineTimer?.cancel();
     _archiveTimer?.cancel();

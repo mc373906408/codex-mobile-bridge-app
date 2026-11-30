@@ -127,76 +127,25 @@ impl Engine {
         step: &Subscription<'_>,
         emit: &mut (impl FnMut(GatewayEvent) -> bool + Send),
     ) -> Result<()> {
-        if self.computer.connection_type == ConnectionType::Relay {
-            let spec = json!({"kind":"session", "provider":step.session.provider.slug(),
-                "entry":step.session.entry, "host":step.session.environment, "id":step.session.id})
-            .to_string();
-            // Subscribe before the first snapshot so changes during the read are retained.
-            let mut updates = self.open_updates(&spec).await?;
-            loop {
-                updates.next(&self.transport).await?;
-                let snapshot = self.view_snapshot(step.session).await?;
-                if !emit(GatewayEvent {
-                    subscription_id: step.id.into(),
-                    snapshot: Some(snapshot),
-                    authentication_required: false,
-                    message: String::new(),
-                    offline: false,
-                }) {
-                    return Err(BridgeError::Cancelled);
-                }
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-        }
-        let current = self.view_snapshot(step.session).await?;
-        let epoch = current.history.epoch.clone();
-        let running = current.running;
-        let sync_version = serde_json::from_str::<Value>(&current.metadata)
-            .ok()
-            .and_then(|meta| {
-                meta["bridgeSync"]["sourceVersion"]
-                    .as_str()
-                    .map(str::to_owned)
-            });
-        if !emit(GatewayEvent {
-            subscription_id: step.id.into(),
-            snapshot: Some(current),
-            authentication_required: false,
-            message: String::new(),
-            offline: false,
-        }) {
-            return Err(BridgeError::Cancelled);
-        }
-        if epoch != adapters::conversation_sync::EPOCH {
-            return Err(BridgeError::Protocol(
-                "The current conversation sync protocol is required".into(),
-            ));
-        }
-        let version = sync_version
-            .ok_or_else(|| BridgeError::Protocol("Missing conversation version".into()))?;
+        let spec = json!({"kind":"session", "provider":step.session.provider.slug(),
+            "entry":step.session.entry, "host":step.session.environment, "id":step.session.id})
+        .to_string();
+        // Subscribe before the first snapshot so changes during the read are retained.
+        let mut updates = self.open_updates(&spec).await?;
         loop {
-            let started = tokio::time::Instant::now();
-            let params = if running {
-                json!({"ifVersion":version})
-            } else {
-                json!({"ifVersion":version,"waitMs":8000})
-            };
-            let changed =
-                adapters::conversation_sync::read(&self.transport, step.session, "watch", &params)
-                    .await?;
-            let minimum = Duration::from_millis(if running {
-                500
-            } else if changed["waitSupported"] == true {
-                250
-            } else {
-                2400
-            });
-            tokio::time::sleep(minimum.saturating_sub(started.elapsed())).await;
-            if changed["notModified"] != true || changed["version"] != version {
-                break;
+            updates.next(&self.transport).await?;
+            let snapshot = self.view_snapshot(step.session).await?;
+            if !emit(GatewayEvent {
+                subscription_id: step.id.into(),
+                snapshot: Some(snapshot),
+                authentication_required: false,
+                message: String::new(),
+                offline: false,
+            }) {
+                return Err(BridgeError::Cancelled);
             }
+            tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        Ok(())
     }
 }
 

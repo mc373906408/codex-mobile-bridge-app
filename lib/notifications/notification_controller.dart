@@ -32,15 +32,10 @@ class NotificationInboxItem {
 }
 
 class NotificationController extends ChangeNotifier {
-  NotificationController(
-    this.repository,
-    this.bridge, {
-    this.pollInterval = const Duration(seconds: 12),
-  });
+  NotificationController(this.repository, this.bridge);
 
   final BridgeRepository repository;
   final NotificationBridge bridge;
-  final Duration? pollInterval;
   Future<void> Function(Computer, NotificationBatch)? deliverRelayBatch;
   NotificationState state = const NotificationState(supported: false);
   bool ready = false;
@@ -283,26 +278,22 @@ class NotificationController extends ChangeNotifier {
   }
 
   void _syncSubscriptions() {
-    final wanted = _canPoll && _foreground
-        ? {
-            for (final computer in _computers.where((c) => c.relay != null))
-              computer.id: computer,
-          }
-        : <String, Computer>{};
-    for (final id in _subscriptions.keys.toList()) {
-      if (!wanted.values.contains(id)) {
-        unawaited(_subscriptions.remove(id)!.cancel());
+    bool wanted(Computer computer) =>
+        _canPoll &&
+        (_foreground || computer.relay == null) &&
+        _computers.contains(computer);
+    for (final computer in _subscriptions.keys.toList()) {
+      if (!wanted(computer)) {
+        unawaited(_subscriptions.remove(computer)!.cancel());
       }
     }
-    for (final computer in wanted.values) {
+    for (final computer in _computers.where(wanted)) {
       _subscriptions.putIfAbsent(
         computer,
         () => ChangeSubscription(
           () => repository.watchUpdates(computer, {'kind': 'notifications'}),
           () {
-            if (!_canPoll || !_foreground || !_computers.contains(computer)) {
-              return;
-            }
+            if (!wanted(computer)) return;
             _pendingReads.add(computer.id);
             _schedule();
           },
@@ -321,7 +312,13 @@ class NotificationController extends ChangeNotifier {
       }
     }
     if (!_canPoll) return;
-    if (immediate) _pendingReads.addAll(_computers.map((c) => c.id));
+    if (immediate) {
+      _pendingReads.addAll(
+        _computers
+            .where((c) => _foreground || c.relay == null)
+            .map((c) => c.id),
+      );
+    }
     if (_polling) return;
     if (_pendingReads.isNotEmpty) {
       _timer = Timer(const Duration(milliseconds: 100), () {
@@ -330,17 +327,6 @@ class NotificationController extends ChangeNotifier {
         unawaited(pollNow(computerIds: ids));
       });
       return;
-    }
-    // Direct listeners follow upstream; cloud subscriptions never fall back to polling.
-    final direct = _computers
-        .where((c) => c.relay == null)
-        .map((c) => c.id)
-        .toSet();
-    if (direct.isNotEmpty && pollInterval != null) {
-      _timer = Timer(
-        pollInterval!,
-        () => unawaited(pollNow(computerIds: direct)),
-      );
     }
   }
 
@@ -354,7 +340,11 @@ class NotificationController extends ChangeNotifier {
     _polling = true;
     final generation = _generation;
     final computers = _computers
-        .where((c) => computerIds == null || computerIds.contains(c.id))
+        .where(
+          (c) =>
+              (_foreground || c.relay == null) &&
+              (computerIds == null || computerIds.contains(c.id)),
+        )
         .toList();
     try {
       await _configuration;
@@ -374,7 +364,7 @@ class NotificationController extends ChangeNotifier {
             _onlineComputers.add(computer.id);
           } else {
             _onlineComputers.remove(computer.id);
-            if (success == null && computer.relay != null && _foreground) {
+            if (success == null && _foreground) {
               final failures = (_readFailures[computer.id] ?? 0) + 1;
               _readFailures[computer.id] = failures;
               _readRetries.remove(computer.id)?.cancel();

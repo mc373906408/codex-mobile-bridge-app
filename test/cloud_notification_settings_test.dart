@@ -54,9 +54,6 @@ class _Repository implements CloudPushRepository {
   @override
   Future<bool> cloudEnabled(Computer computer) async => true;
   @override
-  Future<NotificationBatch> notificationEvents(Computer computer) async =>
-      NotificationBatch(scope: '', enabled: false, events: const []);
-  @override
   Future<void> registerCloudPush(
     Computer computer,
     CloudPushState state,
