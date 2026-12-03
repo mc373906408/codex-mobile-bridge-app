@@ -32,5 +32,7 @@
   },
   "ios_deployment_target": "15.0",
   "gateway_repository": "try2love/codex-mobile-bridge",
-  "gateway_commit": "4fff15109d6a67d88e42c9577a76db5f843e0ea8"
+  "gateway_commit": "4fff15109d6a67d88e42c9577a76db5f843e0ea8",
+  "gateway_http_repository": "mc373906408/codex-mobile-bridge",
+  "gateway_http_commit": "a4c1b6ef8ed5305a34c62bc7f1b4bda9aa4e3e54"
 }

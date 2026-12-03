@@ -24,7 +24,7 @@ def main():
     parser.add_argument('--desktop', type=Path, required=True)
     parser.add_argument('--directory', type=Path, required=True)
     args = parser.parse_args()
-    expected = json.loads((Path(__file__).resolve().parents[1] / 'toolchains.json').read_text())['gateway_commit']
+    expected = json.loads((Path(__file__).resolve().parents[1] / 'toolchains.json').read_text())['gateway_http_commit']
     actual = subprocess.check_output(['git', '-C', str(args.desktop), 'rev-parse', 'HEAD'], text=True).strip()
     if actual != expected:
         raise RuntimeError(f'HTTP reference mismatch: expected {expected}, found {actual}')
@@ -37,6 +37,7 @@ def main():
     from bridge.features.sessions.history_transfer import HistoryTransfer
     from bridge.features.sessions.timeline import Timeline
     from bridge.features.sessions import sync as native_sync
+    from bridge.features.network.updates import UpdateBroker
     from bridge.features.sessions.organization import organization
     from bridge.features.sessions.organization_commands import OrganizationCommands
     from bridge.features.terminals.manager import TerminalManager
@@ -179,7 +180,7 @@ def main():
                      'status': 'active', 'turnId': 'fixture-turn', 'turnStatus': 'inProgress'}]
         def sync_watch_source(self, identifier):
             if identifier != SID: raise KeyError(identifier)
-            return None
+            return lambda: (root / 'conversation-sync.json').read_text(), None, .05
         def timeline_read(self, identifier, mode=None, **kwargs):
             if identifier != SID: raise KeyError(identifier)
             if (root / 'deny-history').exists(): raise PermissionError('Synthetic history access revoked')
@@ -198,6 +199,7 @@ def main():
                 turns[-1]['messages'][1:1] = [{'id': f'step-{n}', 'role': 'activity', 'kind': 'commandExecution',
                                              'text': f'Native process {n}', 'output': '完整😀内容 ' * 1200 if n == 0 else 'ok'} for n in range(45)]
                 turns[-1]['status'] = config.get('status', 'completed')
+                turns[-1]['messages'][-1]['text'] = config.get('answer', 'Answer 29')
                 if config.get('remove'):
                     turns[0]['messages'].pop()
                 meta = {'id': SID, 'host': 'local', 'title': 'Sync contract', 'cwd': str(project),
@@ -360,6 +362,31 @@ def main():
 
     config = {'auth': {'mode': 'password', 'username': 'fixture', **password_record('fixture-only')}, 'origins': []}
     server = GatewayServer(('127.0.0.1', 0), SyntheticBridge(), config, args.desktop / 'web')
+    class ObservedUpdates(UpdateBroker):
+        """Observe the production broker without replacing its SSE lifecycle."""
+        def __init__(self):
+            super().__init__()
+            self.acquired = self.released = 0
+            self.specs = []
+        def save(self):
+            path = root / 'event-subscriptions.json'
+            pending = path.with_suffix('.pending')
+            pending.write_text(json.dumps({'acquired': self.acquired, 'released': self.released,
+                'active': self.count, 'sources': len(self.sources), 'specs': self.specs}), encoding='utf-8')
+            pending.replace(path)
+        def acquire(self, specs, factory, listener, *, owner=None):
+            sources = super().acquire(specs, factory, listener, owner=owner)
+            with self.lock:
+                self.acquired += 1
+                self.specs.append(specs)
+                self.save()
+            return sources
+        def release(self, sources, listener):
+            super().release(sources, listener)
+            with self.lock:
+                self.released += 1
+                self.save()
+    server.updates = ObservedUpdates()
     class SyntheticClients:
         def navigation_clients(self): return ['codex', 'antigravity']
         def clients_status(self): return {'clients': [

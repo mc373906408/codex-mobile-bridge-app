@@ -778,22 +778,84 @@ Future<void> _verifyConversationSync(
     final recent = await client.snapshot(session: session);
     expect(recent.history.epoch, 'sync-v1');
     final watchId = newId();
-    final subscription = client
-        .watchSession(session: session, subscriptionId: watchId)
-        .listen((_) {});
-    try {
-      for (var n = 0; n < 100; n++) {
-        final trace = File('${directory.path}/sync-calls.jsonl');
-        if (trace.existsSync() &&
-            (await trace.readAsString()).contains('"mode": "watch"')) {
-          break;
-        }
+    final snapshots = <String>[];
+    final watchErrors = <String>[];
+    Future<void> until(bool Function() ready, String reason) async {
+      for (var n = 0; n < 500 && !ready(); n++) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
+      expect(ready(), isTrue, reason: reason);
+    }
+
+    final trace = File('${directory.path}/event-subscriptions.json');
+    Map<String, dynamic> subscriptions() => trace.existsSync()
+        ? jsonDecode(trace.readAsStringSync()) as Map<String, dynamic>
+        : {};
+    final subscription = client
+        .watchSession(session: session, subscriptionId: watchId)
+        .listen((event) {
+          if (event.snapshot case final snapshot?) {
+            snapshots.add(
+              snapshot.history.messages.map((row) => row.text).join('\n'),
+            );
+          } else {
+            watchErrors.add(event.message);
+          }
+        });
+    try {
+      await until(() => snapshots.isNotEmpty, 'Initial SSE snapshot arrives');
+      expect(watchErrors, isEmpty);
+      expect(subscriptions(), {
+        'acquired': 1,
+        'released': 0,
+        'active': 1,
+        'sources': 1,
+        'specs': [
+          [
+            {
+              'kind': 'session',
+              'provider': 'codex',
+              'entry': '',
+              'host': 'local',
+              'id': session.id,
+            },
+          ],
+        ],
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(
+        snapshots,
+        hasLength(1),
+        reason: 'An idle source does not reread history',
+      );
+      final pending = File('${fixture.path}.pending');
+      await pending.writeAsString(
+        jsonEncode({'sequence': 2, 'answer': 'Event-refreshed answer'}),
+      );
+      await pending.rename(fixture.path);
+      await until(
+        () => snapshots.any((text) => text.contains('Event-refreshed answer')),
+        'A source change refreshes history over the existing SSE subscription',
+      );
+      expect(subscriptions()['acquired'], 1);
+      expect(watchErrors, isEmpty);
     } finally {
-      await client.cancelWatch(subscriptionId: watchId);
+      await client
+          .cancelWatch(subscriptionId: watchId)
+          .timeout(const Duration(seconds: 1));
       await subscription.cancel();
     }
+    await until(
+      () => subscriptions()['released'] == 1,
+      'Cancellation releases the server subscription',
+    );
+    expect(subscriptions()['active'], 0);
+    expect(subscriptions()['sources'], 0);
+    final snapshotCount = snapshots.length;
+    await fixture.writeAsString('{}');
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(snapshots.length, snapshotCount);
+    expect(subscriptions()['acquired'], 1);
     expect(
       recent.history.messages.where((r) => r.role == 'user'),
       hasLength(10),
@@ -911,10 +973,8 @@ Future<void> _verifyConversationSync(
     final calls = (await File(
       '${directory.path}/sync-calls.jsonl',
     ).readAsLines()).map((s) => jsonDecode(s)['mode']).toSet();
-    expect(
-      calls,
-      containsAll(['recent', 'older', 'process', 'body', 'range', 'watch']),
-    );
+    expect(calls, containsAll(['recent', 'older', 'process', 'body', 'range']));
+    expect(calls, isNot(contains('watch')));
   } finally {
     await client.pause();
     client.dispose();

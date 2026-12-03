@@ -1167,9 +1167,12 @@ void main() {
       }
       expect(repository.reads.length, hotReads);
       repository.savedInspections = false;
-      openLocalHistorySettings(context, model, Strings(Locale(c.$3)), [
-        computerA,
-      ]);
+      openLocalHistorySettings(
+        tester.element(find.byKey(const Key('composer-panel'))),
+        model,
+        Strings(Locale(c.$3)),
+        [computerA],
+      );
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(ListTile, 'Studio'));
       await tester.pumpAndSettle();

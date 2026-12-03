@@ -24,6 +24,24 @@ const parent = SessionRef(
 );
 
 class _WorkspaceRepository extends FakeRepository {
+  final terminalChanges = StreamController<String>.broadcast();
+  int terminalSubscriptions = 0;
+
+  @override
+  Stream<String> watchUpdates(Computer computer, Map<String, Object?> spec) async* {
+    if (spec['kind'] != 'terminal') {
+      yield* super.watchUpdates(computer, spec);
+      return;
+    }
+    terminalSubscriptions++;
+    try {
+      yield 'changed';
+      yield* terminalChanges.stream;
+    } finally {
+      terminalSubscriptions--;
+    }
+  }
+
   final reads = <(SessionRef, SessionResource, Map<String, dynamic>)>[];
   final writes = <(SessionRef, SessionCommand, Map<String, dynamic>)>[];
   Completer<Map<String, Object?>>? pendingCommit;
@@ -816,7 +834,11 @@ void main() {
           .where((item) => item.$3['action'] == 'open')
           .toList();
       expect(opens.single.$2, SessionCommand.terminal);
+      expect(repository.terminalSubscriptions, 1);
       await _tap(tester, find.byTooltip('Close Terminal tab'));
+      expect(find.byType(TerminalPanel, skipOffstage: false), findsNothing);
+      await _settleSessionChange(tester);
+      expect(repository.terminalSubscriptions, 0);
       expect(
         repository.writes.where((item) => item.$3['action'] == 'close'),
         isEmpty,

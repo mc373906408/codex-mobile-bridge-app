@@ -26,6 +26,8 @@ Status: implemented
 
 独立分支中 Rust 120 项通过、1 项忽略；Flutter 与真实动态库合计 129 项通过。直连活动用例模拟两分钟无变化，业务读取次数不增长；失效后只读取一次。动态库用例覆盖流分片、心跳、取消和目录 WebSocket；`flutter analyze --no-pub` 通过。
 
+生产 HTTP Handler 与真实 Rust FFI 的订阅、变更刷新、取消释放及基线归属见[原生 HTTP 事件基线](../testing/2026-12-03-native-http-event-baseline.md)。
+
 ## Consequences
 
 活跃 App 的共享事件由订阅提供，保留连接心跳、通知投递租约、失败恢复和显式操作读取。网关没有原生变化信号的来源仍做共享探测，云上限保持 1024。缺少新订阅接口时不回退旧轮询；需与网关配套升级。本次未安装、未部署，也未做真机电量、APNs 或 200 人验收。

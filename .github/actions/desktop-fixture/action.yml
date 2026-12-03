@@ -1,5 +1,5 @@
 name: Desktop HTTP fixture
-description: Check out the reviewed desktop Web baseline for native FFI contracts
+description: Check out the reviewed desktop HTTP baseline for native FFI contracts
 runs:
   using: composite
   steps:
@@ -11,8 +11,8 @@ runs:
         from pathlib import Path
         baseline = json.loads(Path('toolchains.json').read_text())
         with open(os.environ['GITHUB_OUTPUT'], 'a') as stream:
-            stream.write('repository=' + baseline['gateway_repository'] + '\n')
-            stream.write('revision=' + baseline['gateway_commit'] + '\n')
+            stream.write('repository=' + baseline['gateway_http_repository'] + '\n')
+            stream.write('revision=' + baseline['gateway_http_commit'] + '\n')
         with open(os.environ['GITHUB_ENV'], 'a') as stream:
             stream.write('BRIDGE_DESKTOP_ROOT=' + (Path.cwd() / '.local/desktop-fixture').as_posix() + '\n')
         PY

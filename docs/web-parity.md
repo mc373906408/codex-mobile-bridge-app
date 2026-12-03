@@ -1,6 +1,6 @@
 # 固定版业务与验证矩阵
 
-当前唯一对照提交为 `4fff15109d6a67d88e42c9577a76db5f843e0ea8`（`v2.2.2`）。桌面 fork 已本地合并 `b2dcb4e5`；发布、部署和推送不等同于本机验收。[视觉矩阵](ui-parity.md)记录同数据页面，[主 Note](../.agents/notes/implemented/feature/2026-11-25-bridge-mobile-interaction-parity.md)持有决定与取舍。
+视觉、文案及语法对照固定为 `4fff15109d6a67d88e42c9577a76db5f843e0ea8`（`v2.2.2`）；当前 HTTP 契约独立固定为 fork 的 `a4c1b6ef8ed5305a34c62bc7f1b4bda9aa4e3e54`，包含直连与云共用事件订阅。选择理由和验证边界见[HTTP 事件基线](../.agents/notes/implemented/testing/2026-12-03-native-http-event-baseline.md)。桌面 fork 已本地合并 `b2dcb4e5`；发布、部署和推送不等同于本机验收。[视觉矩阵](ui-parity.md)记录同数据页面，[主 Note](../.agents/notes/implemented/feature/2026-11-25-bridge-mobile-interaction-parity.md)持有决定与取舍。
 
 ## 业务契约
 
@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 账号与连接 | 电脑/客户端/实例/编码账号隔离，过期控制令牌拒写；未知写入不自动重放 | Widget、Rust、真实 FFI |
 | 发送/停止/队列 | 停止越过挂起发送；原始未确认正文保存在原操作记录；丢回执后只查询 queued/accepted 状态；队列编辑 editId 匹配，最多查询16个回执；排序、撤回携带显示版本 | 生产 Bridge 队列事务与真实 HTTP Handler |
-| 原生同步 | recent/older/process/body/range/watch；迟到旧页、原生回合状态、历史与附件授权；仅404/405/501退回旧接口，缺少 index 的成功响应按协议错误处理 | 原生夹具、Rust/FFI、Widget读点回归 |
+| 原生同步 | recent/older/process/body/range + SSE 初始/变化/取消；迟到旧页、原生回合状态、历史与附件授权；仅404/405/501退回旧接口，缺少 index 的成功响应按协议错误处理 | 原生夹具、Rust/FFI、Widget读点回归 |
 | 历史与离线 | 随读及显式归档、manifest/摘要、断点、空间、清理、设备授权与撤权；模型/额度/上下文持久检查记录绑定原账号，不能借当前在线账号读取 | Rust、真实 FFI、iOS授权边界 |
 | 文件与预览 | host scope、排序回执、下载信息与预览限额、原图、分段/摘要、上传幂等与身份拒写；PDF preview 不等于 explicit download | 生产 Handler、真实文件、PDFium、iOS系统入口 |
 | Git | 真临时仓库200+1分页、未跟踪目录、旧版本拒写、分支/提交/差异；原位确认保留版本与未确认输入 | 真实 Git HTTP契约、Widget、iOS |
@@ -41,15 +41,17 @@ FFI由 `scripts/web_parity_fixture.py` 启动固定版真实 HTTP Handler，编�
 
 ## 复现
 
-参考 checkout 必须精确匹配 `toolchains.json`，不能使用fork合并提交代替。Flutter analyze/test/build/FFI串行，避免共享生成文件互相覆盖。Rust loopback验证保留两种代理绕过变量。
+视觉参考 checkout 必须匹配 `toolchains.json` 的 `gateway_commit`，HTTP 参考匹配 `gateway_http_commit`；CI 使用对应 repository 和 commit，不接受当前分支 tip 替代。Flutter analyze/test/build/FFI串行，避免共享生成文件互相覆盖。Rust loopback验证保留两种代理绕过变量。
 
 ```sh
 BRIDGE_DESKTOP_ROOT=../codex-mobile-bridge/.tmp/upstream-v2.2.2-20261129/reference node scripts/capture_mobile_reference.cjs
 flutter analyze --no-pub
 flutter test --no-pub --dart-define=PARITY_CAPTURE=true
 PATH="$HOME/.cargo/bin:$PATH" NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1 cargo +stable test --manifest-path rust/Cargo.toml --locked
-PATH="$PWD/.tmp/parity-tools:$HOME/.cargo/bin:$PATH" NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1 BRIDGE_DESKTOP_ROOT=../codex-mobile-bridge/.tmp/upstream-v2.2.2-20261129/reference python3 -B -u scripts/test_native.py
+PATH="$PWD/.tmp/parity-tools:$HOME/.cargo/bin:$PATH" NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1 BRIDGE_DESKTOP_ROOT=../codex-mobile-bridge/.tmp/http-reference python3 -B -u scripts/test_native.py
 ```
+
+HTTP 示例中的 `.tmp/http-reference` 需预先 checkout `gateway_http_commit`；它与视觉截图命令的 reference 是两个目录。
 
 `.tmp/parity-tools/python`仅提供本机夹具所需的python3命令别名。诊断字体可用`--dart-define=PARITY_NATIVE_FONTS=.tmp/parity-fonts`，不提交字体二进制。iOS的完整JSON使用gzip Base64避免Xcode命令行长度限制：
 
