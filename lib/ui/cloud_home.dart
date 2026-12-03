@@ -124,6 +124,7 @@ class CloudHome extends StatelessWidget {
         ),
       ),
       IconButton(
+        key: const Key('computer-inbox'),
         tooltip: strings.t('Inbox'),
         onPressed: onInbox,
         icon: Badge(

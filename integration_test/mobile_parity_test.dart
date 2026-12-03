@@ -309,6 +309,7 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       model.dispose();
     },
+    tags: ['software-keyboard'],
   );
 
   testWidgets(
@@ -416,11 +417,7 @@ void main() {
       await tester.pumpAndSettle();
       final state = tester.state(find.byType(HistoryTransferPanel));
       final card = find.byKey(const Key('history-transfer-card'));
-      final composer = find.byWidgetPredicate(
-        (widget) =>
-            widget is ViewportPanelAnchor &&
-            widget.kind == ViewportPanelObstacle.composer,
-      );
+      final composer = find.byType(ViewportPanelAnchor);
       expect(
         tester.getRect(card).bottom,
         lessThanOrEqualTo(tester.getRect(composer).top - 9),
@@ -452,6 +449,7 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       model.dispose();
     },
+    tags: ['software-keyboard'],
   );
 
   testWidgets(
@@ -758,11 +756,13 @@ void main() {
         BridgeApp(repository: repository, viewModel: model),
       );
       await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('tab-chats')), findsNothing);
       Future<void> openTool(WorkspaceTool tool) async {
         await tester.tap(find.byTooltip('新标签页'));
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(ValueKey(('new-workspace-tool', tool))));
         await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('tab-chats')), findsNothing);
       }
 
       await openTool(WorkspaceTool.files);

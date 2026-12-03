@@ -1,32 +1,21 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
-enum ViewportPanelObstacle { composer, clientNavigation }
-
 /// UI-only geometry; coordinates never enter connection or task state.
 class ViewportPanelGeometry extends ChangeNotifier {
   final viewportKey = GlobalKey();
-  final _rects = <Object, (ViewportPanelObstacle, Rect)>{};
+  final _rects = <Object, Rect>{};
   bool _disposed = false;
 
-  Iterable<Rect> obstacles({required bool narrow, required bool chat}) sync* {
-    for (final entry in _rects.values) {
-      if (entry.$1 == ViewportPanelObstacle.composer && chat ||
-          entry.$1 == ViewportPanelObstacle.clientNavigation &&
-              narrow &&
-              !chat) {
-        yield entry.$2;
-      }
-    }
-  }
+  Iterable<Rect> get obstacles => _rects.values;
 
-  void _report(Object owner, ViewportPanelObstacle kind, Rect? rect) {
+  void _report(Object owner, Rect? rect) {
     if (_disposed) return;
     if (rect == null) {
       if (_rects.remove(owner) == null) return;
     } else {
-      if (_rects[owner] == (kind, rect)) return;
-      _rects[owner] = (kind, rect);
+      if (_rects[owner] == rect) return;
+      _rects[owner] = rect;
     }
     notifyListeners();
   }
@@ -57,12 +46,7 @@ class ViewportPanelScope extends InheritedWidget {
 }
 
 class ViewportPanelAnchor extends StatelessWidget {
-  const ViewportPanelAnchor({
-    super.key,
-    required this.kind,
-    required this.child,
-  });
-  final ViewportPanelObstacle kind;
+  const ViewportPanelAnchor({super.key, required this.child});
   final Widget child;
 
   @override
@@ -72,7 +56,6 @@ class ViewportPanelAnchor extends StatelessWidget {
         ? child
         : _GeometryReporter(
             geometry: geometry,
-            kind: kind,
             active: TickerMode.valuesOf(context).enabled,
             child: child,
           );
@@ -82,46 +65,38 @@ class ViewportPanelAnchor extends StatelessWidget {
 class _GeometryReporter extends SingleChildRenderObjectWidget {
   const _GeometryReporter({
     required this.geometry,
-    required this.kind,
     required this.active,
     required super.child,
   });
   final ViewportPanelGeometry geometry;
-  final ViewportPanelObstacle kind;
   final bool active;
 
   @override
   _RenderGeometryReporter createRenderObject(BuildContext context) =>
-      _RenderGeometryReporter(geometry, kind, active);
+      _RenderGeometryReporter(geometry, active);
 
   @override
   void updateRenderObject(
     BuildContext context,
     _RenderGeometryReporter renderObject,
-  ) => renderObject.update(geometry, kind, active);
+  ) => renderObject.update(geometry, active);
 }
 
 class _RenderGeometryReporter extends RenderProxyBox {
-  _RenderGeometryReporter(this._geometry, this._kind, this._active);
+  _RenderGeometryReporter(this._geometry, this._active);
   ViewportPanelGeometry _geometry;
-  ViewportPanelObstacle _kind;
   bool _active;
   bool _scheduled = false;
   final _owner = Object();
 
-  void update(
-    ViewportPanelGeometry geometry,
-    ViewportPanelObstacle kind,
-    bool active,
-  ) {
+  void update(ViewportPanelGeometry geometry, bool active) {
     if (geometry != _geometry) {
       final previous = _geometry;
       WidgetsBinding.instance.addPostFrameCallback(
-        (_) => previous._report(_owner, _kind, null),
+        (_) => previous._report(_owner, null),
       );
     }
     _geometry = geometry;
-    _kind = kind;
     _active = active;
     _scheduleReport();
   }
@@ -132,7 +107,7 @@ class _RenderGeometryReporter extends RenderProxyBox {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scheduled = false;
       if (!attached || !_active || _geometry._disposed) {
-        _geometry._report(_owner, _kind, null);
+        _geometry._report(_owner, null);
         return;
       }
       final viewport = _geometry.viewportKey.currentContext?.findRenderObject();
@@ -149,7 +124,7 @@ class _RenderGeometryReporter extends RenderProxyBox {
         );
         rect = Rect.fromPoints(start, end);
       }
-      _geometry._report(_owner, _kind, rect);
+      _geometry._report(_owner, rect);
     });
   }
 

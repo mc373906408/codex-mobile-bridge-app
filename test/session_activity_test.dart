@@ -132,7 +132,7 @@ void main() {
     },
   );
 
-  testWidgets('visible direct list reads on change and respects display setting', (
+  testWidgets('visible direct list reads activity and respects display setting', (
     tester,
   ) async {
     final repository = _ActivityRepository();
@@ -144,13 +144,13 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.byTooltip('Running'), findsOneWidget);
+    final reads = repository.calls;
     repository.updates = [activity(status: 'idle', result: 'completed')];
-    final idle = repository.calls;
-    await tester.pump(const Duration(minutes: 2));
-    expect(repository.calls, idle);
+    await tester.pump(const Duration(seconds: 5));
+    expect(repository.calls, reads);
     repository.changes.add('changed');
+    await tester.pump();
     await tester.pumpAndSettle();
-    expect(repository.calls, idle + 1);
     expect(
       model.sessionActivity(sessionA),
       SessionActivityKind.completed,

@@ -52,7 +52,7 @@ void main() {
         expect(search.top, greaterThan(picker.bottom));
         expect(search.left, picker.left);
         expect(search.right, lessThanOrEqualTo(header.right - 16));
-        for (final key in ['new-chat', 'bridge-mobile-menu']) {
+        for (final key in ['new-chat']) {
           final button = find.byKey(ValueKey(key));
           expect(header.contains(tester.getCenter(button)), isTrue);
           expect(tester.getCenter(button).dy, picker.center.dy);
@@ -204,6 +204,8 @@ void main() {
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(model.computer, computerA);
+    expect(find.byKey(const Key('computer-inbox')), findsOneWidget);
+    await selectDestination(tester, 'chats');
     expect(find.byKey(const Key('provider-picker')), findsOneWidget);
     expect(repository.sends + repository.creates + repository.stops, 0);
     await closeApp(tester, model);
@@ -239,7 +241,7 @@ void main() {
         lessThan(tester.getRect(find.byType(TextFormField)).top),
       );
       expect(
-        tester.getRect(find.byKey(const Key('bridge-mobile-menu'))).center.dy,
+        tester.getRect(find.byKey(const Key('new-chat'))).center.dy,
         picker.center.dy,
       );
       expect(tester.takeException(), isNull);

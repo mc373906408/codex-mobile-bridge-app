@@ -144,6 +144,7 @@ class _PermissionDialogState extends State<_PermissionDialog> {
       codex ? option['available'] == true : option['available'] != false;
 
   void complete() {
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
     final messenger = ScaffoldMessenger.of(context);
     final text = words(context, '权限已更新', 'Permissions updated');
     Navigator.pop(context);
@@ -254,12 +255,12 @@ class _PermissionDialogState extends State<_PermissionDialog> {
     builder: (context, _) {
       final colors = Theme.of(context).colorScheme;
       return PopScope(
-        canPop: !saving,
+        canPop: true,
         child: BridgePicker(
           key: const Key('session-permissions-dialog'),
           title: words(context, '会话权限', 'Chat permissions'),
           closeKey: const Key('close-permissions'),
-          closeEnabled: !saving,
+          closeEnabled: true,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,

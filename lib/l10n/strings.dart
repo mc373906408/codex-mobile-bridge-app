@@ -67,6 +67,10 @@ class Strings {
     'This connection needs to be paired again': '此连接需要重新配对',
     'Pair again': '重新配对',
     'Paste pairing code': '粘贴配对码',
+    'Pairing code': '配对码',
+    'Enter or paste the code from your computer': '输入或粘贴电脑端的配对码',
+    'Pair': '配对',
+    'Could not read clipboard. Enter the code manually.': '无法读取剪贴板，请手动输入配对码。',
     'Camera unavailable': '相机不可用',
     'Desktop permission is enabled, but cloud access is unavailable':
         '桌面已开启连接权限，但云端当前不可用',

@@ -2,6 +2,10 @@
 
 视觉、文案及语法对照固定为 `4fff15109d6a67d88e42c9577a76db5f843e0ea8`（`v2.2.2`）；当前 HTTP 契约独立固定为 fork 的 `a4c1b6ef8ed5305a34c62bc7f1b4bda9aa4e3e54`，包含直连与云共用事件订阅。选择理由和验证边界见[HTTP 事件基线](../.agents/notes/implemented/testing/2026-12-03-native-http-event-baseline.md)。桌面 fork 已本地合并 `b2dcb4e5`；发布、部署和推送不等同于本机验收。[视觉矩阵](ui-parity.md)记录同数据页面，[主 Note](../.agents/notes/implemented/feature/2026-11-25-bridge-mobile-interaction-parity.md)持有决定与取舍。
 
+0.3.1在聊天列表显示原生主导航、具体会话隐藏，并修复相同外观通知引起的主题动画；用户明确要求的导航差异见[视觉矩阵](ui-parity.md)。下列0.3.0证据保持原版本来源，补丁验证另记于[稳定主导航 Note](../.agents/notes/implemented/bug-fix/2026-11-29-stable-primary-navigation.md)。
+
+0.3.1补丁：Flutter全量797项通过／6条件跳过，六组各110态。默认及最大辅助字号的真实UIKit导航分别通过，浅深色连续刷新像素最大差0；本轮使用已连接的硬件键盘，屏幕键盘弹出仍列为独立未验证项。可复现证据见[navigation-v0.3.1.json](evidence/navigation-v0.3.1.json)。
+
 ## 业务契约
 
 | 模块 | 已验证的边界 | 证据层级 |
@@ -17,7 +21,7 @@
 | Antigravity | 实际适配器读取列表/快照/合成发送/原生撤回；文件回退须单独选择且有核验能力 | Rust到固定版 Handler；未操作真实客户端 |
 | 图表/HTML | opaque sandbox、CSP、origin/source/nonce、状态及全屏；自动建议被拒，合法建议经第二次点击进入草稿 | 实际 WKWebView自动用例与普通运行模式点击证据 |
 
-## 当前验证结果
+## 0.3.0 发布基线
 
 | 检查 | 最近完成结果 | 对应本机日志与边界 |
 | --- | --- | --- |
@@ -61,9 +65,9 @@ flutter test --no-pub integration_test/mobile_parity_test.dart -d A3BDB6A0-CEA2-
 flutter test --no-pub integration_test/reference_typography_test.dart -d A3BDB6A0-CEA2-4B78-A02A-268E87D7A2CD --dart-define-from-file=.tmp/parity-integration-defines.json
 ```
 
-最终提交只包含本任务代码、文档、夹具和回归图；既有六处云服务工作区改动保留在本机。两个main使用`[skip ci]`，不触发本次源码推送的远程构建或发布，不推送标签。
+0.3.0发布提交已纳入审阅和验证过的六处云服务工作区改动。0.3系列通过本机iOS构建、草稿附件回读后发布，提交和明确版本标签使用`[skip ci]`，不触发Android或远程构建；详见[仅iOS发布](../.agents/notes/implemented/process/2026-11-29-ios-only-release.md)。
 
-这些结果分别证明固定夹具下的样式、请求与设备交互，不能互相替代。真实推送、真实账号升级、实际Antigravity文件回退及所有生产网络组合未由上述合成验收证明。本机不构建或验收Android，不转交远程构建，不发布。
+这些结果分别证明固定夹具下的样式、请求与设备交互，不能互相替代。真实推送、真实账号升级、实际Antigravity文件回退及所有生产网络组合未由上述合成验收证明。本机不构建或验收Android，不转交远程构建。
 
 ## 历史基线索引
 

@@ -295,6 +295,12 @@ extension BridgeComputers on BridgeViewModel {
         _clearConnectionState();
       }
       await repository.unlinkComputer(value, eraseArchive: eraseArchive);
+      _retainedDrafts.removeWhere(
+        (scope, _) => scope.$1.computerId == value.id,
+      );
+      _draftSaveFailures.removeWhere(
+        (scope) => scope.$1.computerId == value.id,
+      );
       _stagedAttachments.removeWhere(
         (scope, _) => scope.$1.computerId == value.id,
       );

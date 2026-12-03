@@ -349,9 +349,14 @@ class _CreationState extends State<CreationDialog> {
         title.text.trim(),
         message.text,
         expectedConnection: scope.connection,
+        reveal: () => mounted && ModalRoute.of(context)?.isCurrent == true,
         options: options,
       );
-      if (mounted && scope.model.error == null) Navigator.pop(context);
+      if (mounted &&
+          ModalRoute.of(context)?.isCurrent == true &&
+          scope.model.error == null) {
+        Navigator.pop(context);
+      }
     } catch (e) {
       if (mounted) setState(() => error = e);
       await refreshProjectOperations();
@@ -411,7 +416,7 @@ class _CreationState extends State<CreationDialog> {
               fontSize: 12,
             ),
           ),
-          onPressed: saving ? null : () => Navigator.pop(context),
+          onPressed: () => Navigator.pop(context),
           child: Text(words(context, '取消', 'Cancel')),
         ),
         FilledButton(

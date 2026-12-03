@@ -1,6 +1,7 @@
 import 'package:bridge_mobile/app.dart';
 import 'package:bridge_mobile/ui/business/history_transfer.dart';
 import 'package:bridge_mobile/ui/design/viewport_panel_anchor.dart';
+import 'package:bridge_mobile/ui/navigation/app_navigation.dart';
 import 'package:bridge_mobile/viewmodels/bridge_view_model.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,7 +10,7 @@ import 'support/fake_repository.dart';
 import 'support/mobile_parity_fixture.dart';
 
 void main() {
-  testWidgets('transfer follows composer and dock across keyboard and rotation', (
+  testWidgets('transfer avoids primary navigation and the composer', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(390, 844);
@@ -30,20 +31,16 @@ void main() {
     model.revealArchivePanel();
     await tester.pumpAndSettle();
     final card = find.byKey(const Key('history-transfer-card'));
-    Finder anchor(ViewportPanelObstacle kind) => find.byWidgetPredicate(
-      (widget) => widget is ViewportPanelAnchor && widget.kind == kind,
-    );
+    final composer = find.byType(ViewportPanelAnchor);
+    final navigation = find.byType(BridgeTabBar);
+    expect(composer, findsNothing);
     expect(
       tester.getRect(card).bottom,
-      closeTo(
-        tester.getRect(anchor(ViewportPanelObstacle.clientNavigation)).top - 10,
-        .01,
-      ),
+      closeTo(tester.getRect(navigation).top - 12, .01),
     );
     await model.openSession(sessionA);
     await tester.pumpAndSettle();
     final panelState = tester.state(find.byType(HistoryTransferPanel));
-    final composer = anchor(ViewportPanelObstacle.composer);
     expect(
       tester.getRect(card).bottom,
       closeTo(tester.getRect(composer).top - 10, .01),

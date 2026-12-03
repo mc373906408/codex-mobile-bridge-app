@@ -157,7 +157,12 @@ void main() {
       final commit = repository.fixture['commit'] as String;
       final caseName =
           '${c.$1.round()}x${c.$2.round()}-${c.$3}-${c.$4}-${c.$5.toString().replaceAll('.0', '')}';
-      final dir = Directory('.tmp/mobile-app-${commit.substring(0, 8)}');
+      const captureOutput = String.fromEnvironment('PARITY_APP_OUTPUT');
+      final dir = Directory(
+        captureOutput.isEmpty
+            ? '.tmp/mobile-app-${commit.substring(0, 8)}'
+            : captureOutput,
+      );
       final states = <String, Object?>{};
       Map<String, double>? bounds(Finder finder) {
         if (finder.evaluate().isEmpty) return null;

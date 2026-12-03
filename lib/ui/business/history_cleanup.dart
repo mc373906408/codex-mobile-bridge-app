@@ -152,7 +152,9 @@ class _HistoryCleanupPickerState extends State<_HistoryCleanupPicker> {
         if (!current) return;
         await cleanup.clearRetainedDates(account, ranges);
       }
-      if (mounted && current) Navigator.pop(context, true);
+      if (mounted && current && ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.pop(context, true);
+      }
     } catch (failure) {
       if (current) setState(() => error = failure);
     } finally {
@@ -210,11 +212,11 @@ class _HistoryCleanupPickerState extends State<_HistoryCleanupPicker> {
           ),
         );
     return PopScope(
-      canPop: !submitting,
+      canPop: true,
       child: BridgePicker(
         title: words(context, '清理本机缓存', 'Clear local cache'),
         scrollWhole: true,
-        closeEnabled: !submitting,
+        closeEnabled: true,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [

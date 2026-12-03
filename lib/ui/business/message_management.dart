@@ -214,7 +214,7 @@ class _MessageQueueState extends State<MessageQueuePage> {
       reading = false;
       if (reloadAfterRead && current && !busy) {
         reloadAfterRead = false;
-        await load(passive: !afterWrite);
+        await load();
       }
     }
   }
@@ -417,27 +417,31 @@ class _MessageQueueState extends State<MessageQueuePage> {
     }
   }
 
-  Widget button(String label, VoidCallback? callback, {Key? key}) =>
-      OutlinedButton(
-        key: key,
-        onPressed: busy || dragging ? null : callback,
-        style: OutlinedButton.styleFrom(
-          minimumSize: const Size(0, 32),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          backgroundColor: Theme.of(context).colorScheme.surfaceContainerLow,
-          foregroundColor: Theme.of(context).colorScheme.onSurface,
-          side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-          textStyle: TextStyle(
-            fontFamily: Theme.of(context).textTheme.bodyMedium?.fontFamily,
-            fontSize: 13,
-            height: 16 / 13,
-            fontWeight: FontWeight.w400,
-          ),
-        ),
-        child: Text(label),
-      );
+  Widget button(
+    String label,
+    VoidCallback? callback, {
+    Key? key,
+    bool navigation = false,
+  }) => OutlinedButton(
+    key: key,
+    onPressed: !navigation && (busy || dragging) ? null : callback,
+    style: OutlinedButton.styleFrom(
+      minimumSize: const Size(0, 32),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      backgroundColor: Theme.of(context).colorScheme.surfaceContainerLow,
+      foregroundColor: Theme.of(context).colorScheme.onSurface,
+      side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      textStyle: TextStyle(
+        fontFamily: Theme.of(context).textTheme.bodyMedium?.fontFamily,
+        fontSize: 13,
+        height: 16 / 13,
+        fontWeight: FontWeight.w400,
+      ),
+    ),
+    child: Text(label),
+  );
 
   Widget note(String value) => Text(
     value,
@@ -785,7 +789,7 @@ class _MessageQueueState extends State<MessageQueuePage> {
       final reason =
           data?['reason'] ?? jsonObject(data?['capabilities'])['reason'];
       return PopScope(
-        canPop: !busy && !dragging,
+        canPop: true,
         child: Material(
           type: MaterialType.transparency,
           child: Padding(
@@ -811,6 +815,7 @@ class _MessageQueueState extends State<MessageQueuePage> {
                       button(
                         words(context, '关闭', 'Close'),
                         () => Navigator.pop(context),
+                        navigation: true,
                       ),
                     ];
                     if (bounds.maxWidth < 360 &&

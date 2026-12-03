@@ -1,8 +1,12 @@
 part of 'bridge_view_model.dart';
 
 extension BridgeSessionDetail on BridgeViewModel {
-  Future<void> openSession(SessionRef session, {bool activate = false}) async {
-    if (busy ||
+  Future<void> openSession(
+    SessionRef session, {
+    bool activate = false,
+    bool returning = false,
+  }) async {
+    if ((!returning && busy) ||
         !foreground ||
         !authenticated ||
         session.computerId != computer?.id) {
@@ -12,14 +16,19 @@ extension BridgeSessionDetail on BridgeViewModel {
     final scope = _listSnapshotScope(session);
     final prefetch = _listSnapshotReads[scope];
     final watch = _takeWatch();
-    await Future.wait([flushDraft(), _stopWatch(watch)]);
+    if (returning) {
+      unawaited(flushDraft());
+      unawaited(_stopWatch(watch).catchError((Object _) {}));
+    } else {
+      await Future.wait([flushDraft(), _stopWatch(watch)]);
+    }
     if (_disposed ||
         generation != _selectionGeneration ||
         !foreground ||
         !authenticated) {
       return;
     }
-    if (_draftFailed) {
+    if (_draftFailed && !returning) {
       fresh = false;
       _notify();
       return;
@@ -416,13 +425,7 @@ extension BridgeSessionDetail on BridgeViewModel {
         options: jsonEncode(draftOptions),
       );
       final oldAccount = _draftAccount;
-      unawaited(
-        repository.saveDraft(value.session, oldAccount, oldDraft).catchError((
-          Object value,
-        ) {
-          reportError(value);
-        }),
-      );
+      unawaited(_saveDraftFor(value.session, oldAccount, oldDraft));
     }
     if (accountChanged || value.accountIdentity.isEmpty) {
       _draftTimer?.cancel();
@@ -442,14 +445,18 @@ extension BridgeSessionDetail on BridgeViewModel {
       return;
     }
     if (!_draftReady) {
-      final restored = await repository.draft(
-        value.session,
-        value.accountIdentity,
-      );
+      final draftKey = (value.session, value.accountIdentity);
+      var restored =
+          _retainedDrafts[draftKey] ??
+          await repository.draft(value.session, value.accountIdentity);
       if (!_current(generation, value.session) ||
           update != _snapshotGeneration ||
           _draftAccount != value.accountIdentity) {
         return;
+      }
+      final retained = _retainedDrafts[draftKey];
+      if (retained != null && retained.revision >= restored.revision) {
+        restored = retained;
       }
       draftText = restored.text;
       draftOptions = Map<String, dynamic>.from(
@@ -458,7 +465,7 @@ extension BridgeSessionDetail on BridgeViewModel {
       attachments = restored.attachments;
       _draftRevision = restored.revision;
       _draftReady = true;
-      _draftFailed = false;
+      _draftFailed = _draftSaveFailures.contains(draftKey);
     }
     if (!value.capabilities.steer && steer) {
       draftOptions = {...draftOptions, 'mode': 'send'};

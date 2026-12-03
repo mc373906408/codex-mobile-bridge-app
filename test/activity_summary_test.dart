@@ -508,11 +508,16 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.drag(
-        find.byKey(const Key('chat-transcript')),
-        const Offset(0, 500),
+      await tester.scrollUntilVisible(
+        find.byType(TurnCompletionRow),
+        100,
+        scrollable: find
+            .descendant(
+              of: find.byKey(const Key('chat-transcript')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
       );
-      await tester.pumpAndSettle();
       expect(
         tester
             .widget<TurnCompletionRow>(find.byType(TurnCompletionRow))
@@ -535,7 +540,11 @@ void main() {
         const Offset(0, 500),
       );
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Completed'));
+      await Scrollable.ensureVisible(
+        tester.element(find.byType(TurnCompletionRow)),
+        alignment: .5,
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Completed'));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('one')), findsNothing);

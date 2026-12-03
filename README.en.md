@@ -351,9 +351,10 @@ This project's original code uses [GNU AGPLv3, version 3 only](LICENSE)
 (`AGPL-3.0-only`); see [NOTICE](NOTICE) for copyright and scope. The app's
 open-source license screen includes the full text. Third-party components retain
 their respective licenses, and earlier MIT releases retain their existing grants.
-The original bridge mark is maintained
-as `assets/branding/bridge-mark.svg`; `scripts/generate_icons.py` regenerates its
-platform PNG/ICO files with Pillow. IBM Plex font licenses are retained and
+The application uses the desktop Bridge terminal/phone artwork in light and dark
+appearances. `assets/branding/source.json` pins the upstream version, paths and
+SHA-256 values; `scripts/generate_icons.py` exports the platform resources with
+Pillow (`--check` verifies them without writing). IBM Plex font licenses are retained and
 available in the app's open-source license screen. Do not reuse the reference
 app's signing identity or store listing.
 

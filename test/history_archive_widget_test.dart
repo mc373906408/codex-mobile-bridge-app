@@ -478,6 +478,18 @@ void main() {
       final start =
           tester.getTopLeft(find.byKey(const Key('client-list-swipe'))) +
           const Offset(180, 90);
+      expect(find.widgetWithText(TextButton, 'Claude'), findsNothing);
+      expect(find.widgetWithText(TextButton, 'Codex'), findsNothing);
+      await tester.tap(find.byTooltip('Switch client'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.widgetWithText(CheckedPopupMenuItem<ClientInfo>, 'Claude'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('claude saved chat'), findsOneWidget);
+      await tester.dragFrom(start, const Offset(90, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('codex saved chat'), findsOneWidget);
       await tester.dragFrom(start, const Offset(-90, 0));
       await tester.pumpAndSettle();
       expect(find.text('claude saved chat'), findsOneWidget);

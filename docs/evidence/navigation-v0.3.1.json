@@ -1,0 +1,289 @@
+{
+  "version": "0.3.1+4",
+  "reference": "4fff15109d6a67d88e42c9577a76db5f843e0ea8",
+  "navigation": {
+    "visible": [
+      "computers",
+      "settings",
+      "session-list"
+    ],
+    "hidden": [
+      "conversation",
+      "conversation-workspace",
+      "software-keyboard-open"
+    ],
+    "nativeInstancePreserved": true
+  },
+  "flutter": {
+    "passed": 797,
+    "conditionallySkipped": 6,
+    "failed": 0
+  },
+  "simulator": {
+    "device": "Bridge Parity iPhone",
+    "os": "iOS 27.2",
+    "regressionPassed": 14,
+    "excludedTags": [
+      "software-keyboard"
+    ],
+    "navigation": {
+      "default": {
+        "navigationStability": {
+          "dark-idle": [
+            {
+              "mean": 0.0,
+              "maximum": 0.0,
+              "overFourRatio": 0.0
+            },
+            {
+              "mean": 0.0,
+              "maximum": 0.0,
+              "overFourRatio": 0.0
+            },
+            {
+              "mean": 0.0,
+              "maximum": 0.0,
+              "overFourRatio": 0.0
+            }
+          ],
+          "dark-refresh": [
+            {
+              "mean": 0.0,
+              "maximum": 0.0,
+              "overFourRatio": 0.0
+            },
+            {
+              "mean": 0.0,
+              "maximum": 0.0,
+              "overFourRatio": 0.0
+            },
+            {
+              "mean": 0.0,
+              "maximum": 0.0,
+              "overFourRatio": 0.0
+            },
+            {
+              "mean": 0.0,
+              "maximum": 0.0,
+              "overFourRatio": 0.0
+            }
+          ],
+          "light-idle": [
+            {
+              "mean": 0.0,
+              "maximum": 0.0,
+              "overFourRatio": 0.0
+            },
+            {
+              "mean": 0.0,
+              "maximum": 0.0,
+              "overFourRatio": 0.0
+            },
+            {
+              "mean": 0.0,
+              "maximum": 0.0,
+              "overFourRatio": 0.0
+            }
+          ],
+          "light-refresh": [
+            {
+              "mean": 0.0,
+              "maximum": 0.0,
+              "overFourRatio": 0.0
+            },
+            {
+              "mean": 0.0,
+              "maximum": 0.0,
+              "overFourRatio": 0.0
+            },
+            {
+              "mean": 0.0,
+              "maximum": 0.0,
+              "overFourRatio": 0.0
+            },
+            {
+              "mean": 0.0,
+              "maximum": 0.0,
+              "overFourRatio": 0.0
+            }
+          ]
+        },
+        "keyboard": {
+          "focused": true,
+          "bottomInset": 0.0,
+          "lifecycle": "resumed",
+          "mode": "hardware",
+          "softwareKeyboardVerified": false
+        }
+      },
+      "accessibility": {
+        "navigationStability": {
+          "dark-idle": [
+            {
+              "mean": 0.0,
+              "maximum": 0.0,
+              "overFourRatio": 0.0
+            },
+            {
+              "mean": 0.0,
+              "maximum": 0.0,
+              "overFourRatio": 0.0
+            },
+            {
+              "mean": 0.0,
+              "maximum": 0.0,
+              "overFourRatio": 0.0
+            }
+          ],
+          "dark-refresh": [
+            {
+              "mean": 0.0,
+              "maximum": 0.0,
+              "overFourRatio": 0.0
+            },
+            {
+              "mean": 0.0,
+              "maximum": 0.0,
+              "overFourRatio": 0.0
+            },
+            {
+              "mean": 0.0,
+              "maximum": 0.0,
+              "overFourRatio": 0.0
+            },
+            {
+              "mean": 0.0,
+              "maximum": 0.0,
+              "overFourRatio": 0.0
+            }
+          ],
+          "light-idle": [
+            {
+              "mean": 0.0,
+              "maximum": 0.0,
+              "overFourRatio": 0.0
+            },
+            {
+              "mean": 0.0,
+              "maximum": 0.0,
+              "overFourRatio": 0.0
+            },
+            {
+              "mean": 0.0,
+              "maximum": 0.0,
+              "overFourRatio": 0.0
+            }
+          ],
+          "light-refresh": [
+            {
+              "mean": 0.0,
+              "maximum": 0.0,
+              "overFourRatio": 0.0
+            },
+            {
+              "mean": 0.0,
+              "maximum": 0.0,
+              "overFourRatio": 0.0
+            },
+            {
+              "mean": 0.0,
+              "maximum": 0.0,
+              "overFourRatio": 0.0
+            },
+            {
+              "mean": 0.0,
+              "maximum": 0.0,
+              "overFourRatio": 0.0
+            }
+          ]
+        },
+        "keyboard": {
+          "focused": true,
+          "bottomInset": 0.0,
+          "lifecycle": "resumed",
+          "mode": "hardware",
+          "softwareKeyboardVerified": false
+        }
+      }
+    },
+    "systemTextSizeRestored": "large",
+    "physicalDeviceTested": false
+  },
+  "packagingTests": {
+    "passed": 23
+  },
+  "capture": [
+    {
+      "case": "1024x768-en-light-1",
+      "states": 110,
+      "pngCount": 110,
+      "reportSha256": "fba761c14c93946b4621c06bf88fe4898a08d27e2067c83f9faffcf9df98179c",
+      "imagesManifestSha256": "4817d7658559e1836b467590c2b25a2b1c48037c0424280220403c846150e0fd"
+    },
+    {
+      "case": "320x740-zh-light-1",
+      "states": 110,
+      "pngCount": 110,
+      "reportSha256": "3e39b76a7391e0ea31ef3507a900c7f449ebe17895f006168fabe6bebba0c26d",
+      "imagesManifestSha256": "ff8db7ccff18e2e2ce396c38cf193adc3a912e6f508c44f956de1225f357b367"
+    },
+    {
+      "case": "390x844-en-dark-1",
+      "states": 110,
+      "pngCount": 110,
+      "reportSha256": "ca573b06d0f676f68a544b78b2663307d58ff10778f55b6c66edb496ff0bd7bb",
+      "imagesManifestSha256": "f978d6c9aa5508b43dcd66551adf5d39e3c1227679e1718ae37eeccec27a0be0"
+    },
+    {
+      "case": "390x844-zh-dark-1.5",
+      "states": 110,
+      "pngCount": 110,
+      "reportSha256": "0a6941c293310b3fcef1f5b83e28379ca7b0877e29671666f7594e542d622881",
+      "imagesManifestSha256": "ad7ec75ab56b07478336dcbc93fb90c730c74c0d2eedd8e0328689b66668f92e"
+    },
+    {
+      "case": "390x844-zh-light-1",
+      "states": 110,
+      "pngCount": 110,
+      "reportSha256": "d937663c070b0cc319de4fe73fb26da8abfc9a68758af72202a0b15d4b23a99a",
+      "imagesManifestSha256": "97e858b7e9b4cce34c3bc739fb4381d278101150dfabf8eb3ae9543932cb4476"
+    },
+    {
+      "case": "844x390-zh-light-1",
+      "states": 110,
+      "pngCount": 110,
+      "reportSha256": "a5b9b6a6d2c3241f9d1c2d7f20f682b8e8eb8da1a20b77488c9ec50aed68251e",
+      "imagesManifestSha256": "c231090a61f7548ee883495fb373d58b4a3bde0b5bb0bcc35192a7c633d58176"
+    }
+  ],
+  "logs": {
+    "final-rule-full.log": {
+      "sha256": "30f0e2d1254677e69debc3502aeb0c42d63d27775fb4a63c7ee746068816ee82",
+      "bytes": 139076
+    },
+    "final-rule-ios-hardware-default.log": {
+      "sha256": "19a978f81b0b95d63d6760a704a28aada5e086f963415b4baf4426b7a6c883df",
+      "bytes": 1845
+    },
+    "final-rule-ios-hardware-accessibility.log": {
+      "sha256": "fde001f58e24cd8ff6d5861f741741b972a5874b9409bb1867ab791b9db4e707",
+      "bytes": 3320
+    },
+    "final-rule-ios-regression.log": {
+      "sha256": "ba2d964aaca66cf90d6ed8800227371c16bec2f7349fefbdf932ec9648b7637e",
+      "bytes": 1734244
+    },
+    "packaging-tests.log": {
+      "sha256": "4b9407229ff1b19c5fc0a8b75004f6e38750a791f907090f50a93f3da095afe0",
+      "bytes": 3669
+    }
+  },
+  "release": "not-yet-built-or-published",
+  "sourceHashes": {
+    "lib/ui/navigation/bridge_shell.dart": "3d35b2fb9b74d543f6ee8b0b8306554e109febc757ec29b0cbe7067e1fbf9be4",
+    "lib/ui/navigation/app_navigation.dart": "aaa43632e41641007ac3f3c8f73d10258de4dbc9f3e60ab9809432da3b6248ef",
+    "lib/ui/business/appearance_settings.dart": "064199ffe83eb049d821994beeb1c5d6e10383e9eef7373f12dda254780e6cfe",
+    "lib/ui/design/bridge_theme.dart": "747c92b34cc4813fd8cab4215961687a88bca9771a62054659c93a1fc66d015e",
+    "lib/ui/design/shared_typography.dart": "5dc6f9bd2a7ab0d01368ad8481938edda8c8ce9abaa42abbf75232fd31f965e7"
+  }
+}

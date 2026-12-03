@@ -48,6 +48,51 @@ void main() {
   });
 
   testWidgets(
+    'native navigation keeps its scaler and typography inside shared pages',
+    (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final enabled = ValueNotifier(true);
+      addTearDown(enabled.dispose);
+      double? nativeScale, chatScale;
+      TextStyle? nativeStyle;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ValueListenableBuilder(
+            valueListenable: enabled,
+            builder: (context, shared, _) => BridgeSharedTypography(
+              enabled: shared,
+              child: Builder(
+                builder: (context) {
+                  chatScale = MediaQuery.textScalerOf(context).scale(1);
+                  return BridgeSharedTypography.native(
+                    context,
+                    child: Builder(
+                      builder: (context) {
+                        nativeScale = MediaQuery.textScalerOf(context).scale(1);
+                        nativeStyle = Theme.of(context).textTheme.bodyMedium;
+                        return const Text('Navigation');
+                      },
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      final before = nativeStyle;
+      for (final shared in [true, false, true]) {
+        enabled.value = shared;
+        await tester.pumpAndSettle();
+        expect(nativeScale, 1.6);
+        expect(nativeStyle, before);
+        expect(chatScale, shared ? 1 : 1.6);
+      }
+    },
+  );
+
+  testWidgets(
     'shared CSS typography crosses dialogs and retains explicit reading sizes',
     (tester) async {
       tester.platformDispatcher.textScaleFactorTestValue = 3.117647;

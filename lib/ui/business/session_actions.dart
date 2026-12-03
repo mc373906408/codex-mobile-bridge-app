@@ -160,6 +160,7 @@ class _SessionMenuState extends State<_SessionMenu> {
   final categoryTitle = TextEditingController();
   final scroll = ScrollController();
   String view = 'main';
+  int viewRevision = 0;
   bool busy = false, retryVerified = false, closing = false;
   Object? error;
   Json? data;
@@ -232,8 +233,16 @@ class _SessionMenuState extends State<_SessionMenu> {
     }
   }
 
-  Future<void> run(Future<void> Function() action) async {
+  Future<void> run(
+    Future<void> Function(bool Function() visible) action,
+  ) async {
     if (busy) return;
+    final revision = viewRevision;
+    bool visible() =>
+        mounted &&
+        !closing &&
+        revision == viewRevision &&
+        ModalRoute.of(context)?.isCurrent == true;
     setState(() {
       busy = true;
       error = null;
@@ -242,26 +251,31 @@ class _SessionMenuState extends State<_SessionMenu> {
       check();
       await scope.refresh();
       check();
-      if (!mounted) return;
-      await action();
+      if (!visible()) return;
+      await action(visible);
     } catch (e) {
-      if (mounted) setState(() => error = e);
+      if (visible()) setState(() => error = e);
     } finally {
       if (mounted) setState(() => busy = false);
     }
   }
 
   void closeMenu([String? result]) {
-    if (!mounted || closing) return;
+    if (!mounted || closing || ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
     setState(() => closing = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) Navigator.of(context).pop(result);
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.of(context).pop(result);
+      }
     });
   }
 
   void changeView(String next) {
-    if (busy) return;
+    if (busy && next != 'main') return;
     setState(() {
+      ++viewRevision;
       view = next;
       error = null;
       data = null;
@@ -277,13 +291,13 @@ class _SessionMenuState extends State<_SessionMenu> {
     }
     if (scroll.hasClients) scroll.jumpTo(0);
     if (next == 'project' || next == 'section' || next == 'delete') {
-      run(() async {
+      run((visible) async {
         final value = await scope.read(
           next == 'delete'
               ? SessionResource.deletePreview
               : SessionResource.organization,
         );
-        if (mounted && view == next) setState(() => data = value);
+        if (visible()) setState(() => data = value);
       });
     }
   }
@@ -319,6 +333,7 @@ class _SessionMenuState extends State<_SessionMenu> {
     bool end = false,
     bool disabled = false,
     bool selected = false,
+    bool navigation = false,
   }) {
     final mobile = MediaQuery.sizeOf(context).width <= 640;
     final color = danger
@@ -339,7 +354,7 @@ class _SessionMenuState extends State<_SessionMenu> {
             ?.copyWith(fontSize: 14, height: 1.25, fontWeight: FontWeight.w400),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
       ),
-      onPressed: busy || disabled ? null : action,
+      onPressed: (!navigation && busy) || disabled ? null : action,
       child: Row(
         children: [
           _SessionIcon(
@@ -390,7 +405,7 @@ class _SessionMenuState extends State<_SessionMenu> {
     return PopScope(
       canPop: closing || view == 'main',
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && !busy && !closing) changeView('main');
+        if (!didPop && !closing) changeView('main');
       },
       child: SafeArea(
         top: false,
@@ -433,6 +448,7 @@ class _SessionMenuState extends State<_SessionMenu> {
                       'Back to chat menu',
                       Icons.chevron_left,
                       () => changeView('main'),
+                      navigation: true,
                     )
                   else ...[
                     Container(
@@ -656,14 +672,15 @@ class _SessionMenuState extends State<_SessionMenu> {
                 words(context, '保存', 'Save'),
                 busy
                     ? null
-                    : () => run(() async {
-                        if (title.text.trim().isEmpty) return;
+                    : () => run((visible) async {
+                        final submittedTitle = title.text.trim();
+                        if (submittedTitle.isEmpty) return;
                         await write(SessionCommand.rename, {
-                          'title': title.text.trim(),
+                          'title': submittedTitle,
                         });
-                        if (mounted) {
+                        if (visible()) {
                           setState(() {
-                            savedTitle = title.text.trim();
+                            savedTitle = submittedTitle;
                             view = 'main';
                           });
                         }
@@ -839,14 +856,14 @@ class _SessionMenuState extends State<_SessionMenu> {
               kind == 'project'
                   ? Icons.folder_outlined
                   : Icons.view_agenda_outlined,
-              () => run(() async {
+              () => run((visible) async {
                 await write(SessionCommand.organization, {
                   'id': scope.model.repository.newId(),
                   'kind': kind,
                   'targetId': choice['id'],
                   'expectedId': value['${kind}Id'],
                 });
-                if (mounted) closeMenu();
+                if (visible()) closeMenu();
               }),
               disabled: choice['id'] == value['${kind}Id'],
               selected: choice['id'] == value['${kind}Id'],
@@ -876,7 +893,7 @@ class _SessionMenuState extends State<_SessionMenu> {
                     style: menuPrimaryStyle,
                     onPressed: busy
                         ? null
-                        : () => run(() async {
+                        : () => run((visible) async {
                             final name = categoryTitle.text.trim();
                             if (name.isEmpty) return;
                             await write(SessionCommand.organization, {
@@ -884,7 +901,7 @@ class _SessionMenuState extends State<_SessionMenu> {
                               'kind': 'create-$kind',
                               'title': name,
                             });
-                            if (mounted) closeMenu();
+                            if (visible()) closeMenu();
                           }),
                     child: Text(words(context, '添加', '添加')),
                   ),
@@ -1024,7 +1041,8 @@ class _SessionMenuState extends State<_SessionMenu> {
                           deleting &&
                               (value == null || mustVerify && !retryVerified)
                       ? null
-                      : () => run(() async {
+                      : () => run((visible) async {
+                          final selection = scope.model.selectionGeneration;
                           if (deleting) {
                             await scope.write(SessionCommand.delete, {
                               'scope': value!['scope'],
@@ -1037,11 +1055,13 @@ class _SessionMenuState extends State<_SessionMenu> {
                               'disconnect': true,
                             });
                           }
-                          if (scope.model.selected == scope.session) {
+                          if (visible() &&
+                              selection == scope.model.selectionGeneration &&
+                              scope.model.selected == scope.session) {
                             await scope.model.backToSessions();
                           }
                           await scope.model.refreshSessions();
-                          if (mounted) closeMenu();
+                          if (visible()) closeMenu();
                         }),
                   child: Text(
                     words(
@@ -1055,7 +1075,7 @@ class _SessionMenuState extends State<_SessionMenu> {
               Expanded(
                 child: FilledButton(
                   style: menuPrimaryStyle,
-                  onPressed: busy ? null : () => changeView('main'),
+                  onPressed: () => changeView('main'),
                   child: Text(words(context, '取消', 'Cancel')),
                 ),
               ),
@@ -1163,9 +1183,9 @@ class _SessionMenuState extends State<_SessionMenu> {
           archived ? 'Restore chat' : 'Stop and archive…',
           Icons.archive_outlined,
           archived
-              ? () => run(() async {
+              ? () => run((visible) async {
                   await write(SessionCommand.archive, {'archived': false});
-                  if (mounted) closeMenu();
+                  if (visible()) closeMenu();
                 })
               : () => changeView('archive'),
           danger: !archived,

@@ -104,14 +104,16 @@ class ChatAppearance {
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: base.filledButtonTheme.style?.copyWith(
-          backgroundColor: WidgetStateProperty.resolveWith(
-            (states) =>
-                states.contains(WidgetState.disabled) ? null : actionAccent,
-          ),
-          foregroundColor: WidgetStateProperty.resolveWith(
-            (states) =>
-                states.contains(WidgetState.disabled) ? null : actionInk,
-          ),
+          // ThemeData compares these values on every model notification. A new
+          // resolver closure would restart AnimatedTheme despite identical colors.
+          backgroundColor: WidgetStateProperty<Color?>.fromMap({
+            WidgetState.disabled: null,
+            WidgetState.any: actionAccent,
+          }),
+          foregroundColor: WidgetStateProperty<Color?>.fromMap({
+            WidgetState.disabled: null,
+            WidgetState.any: actionInk,
+          }),
         ),
       ),
       textTheme: fontFamily == null
@@ -410,68 +412,38 @@ class AppearanceSettingsPage extends StatelessWidget {
             if (model.computer != null)
               Padding(
                 padding: const EdgeInsets.only(top: 4, bottom: 16),
-                child: Row(
-                  spacing: 6,
-                  children: [
-                    for (final action in [
-                      (
-                        model.clientNavigationPreference('dock')
-                            ? words(context, '隐藏底部 APP 图标', 'Hide icons')
-                            : words(context, '显示底部 APP 图标', 'Show icons'),
-                        () {
-                          model.setClientNavigationPreference(
-                            'dock',
-                            !model.clientNavigationPreference('dock'),
-                          );
-                          Navigator.pop(context);
-                        },
-                      ),
-                      (
-                        words(context, '消息管理', 'Message management'),
-                        model.selected != null &&
-                                model.snapshot != null &&
-                                model.authenticated
-                            ? () {
-                                final scope = SessionBusiness(
-                                  model,
-                                  model.snapshot!,
-                                );
-                                final navigation = Navigator.of(context);
-                                navigation.pop();
-                                openMessageManagement(
-                                  navigation.context,
-                                  scope,
-                                );
-                              }
-                            : null,
-                      ),
-                    ])
-                      Expanded(
-                        child: OutlinedButton(
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size(0, 40),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 4,
-                              vertical: 8,
-                            ),
-                            textStyle: TextStyle(
-                              fontSize: 12,
-                              height: 1.25,
-                              fontFamily: Theme.of(context)
-                                  .textTheme
-                                  .bodyMedium
-                                  ?.fontFamily,
-                            ),
-                            backgroundColor: colors.surfaceContainerLow,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                          ),
-                          onPressed: action.$2,
-                          child: Text(action.$1, textAlign: TextAlign.center),
-                        ),
-                      ),
-                  ],
+                child: OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, 40),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 8,
+                    ),
+                    textStyle: TextStyle(
+                      fontSize: 12,
+                      height: 1.25,
+                      fontFamily: Theme.of(context)
+                          .textTheme
+                          .bodyMedium
+                          ?.fontFamily,
+                    ),
+                    backgroundColor: colors.surfaceContainerLow,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  onPressed:
+                      model.selected != null &&
+                          model.snapshot != null &&
+                          model.authenticated
+                      ? () {
+                          final scope = SessionBusiness(model, model.snapshot!);
+                          final navigation = Navigator.of(context);
+                          navigation.pop();
+                          openMessageManagement(navigation.context, scope);
+                        }
+                      : null,
+                  child: Text(words(context, '消息管理', 'Message management')),
                 ),
               ),
             const SizedBox(height: 10),
@@ -563,34 +535,7 @@ class AppearanceSettingsPage extends StatelessWidget {
                 'showComputer',
                 words(context, '显示当前连接的电脑', 'Show connected computer'),
               ),
-            ]),
-            if (model.clients.isNotEmpty)
-              section(words(context, '底部应用切换', 'Bottom app switcher'), [
-                for (final client in model.clients)
-                  option(
-                    'switch:${model.clientNavigationKey(client)}',
-                    client.name.isEmpty ? client.provider.name : client.name,
-                    null,
-                    model.clientNavigationPreference(
-                      'switch:${model.clientNavigationKey(client)}',
-                    ),
-                    (value) => model.setClientNavigationPreference(
-                      'switch:${model.clientNavigationKey(client)}',
-                      value,
-                    ),
-                  ),
-                Text(
-                  words(
-                    context,
-                    '隐藏图标不关闭应用，仍可从列表标题切换应用。',
-                    'Hiding an icon does not close the app. Switch apps from the chat list heading.',
-                  ),
-                  style: TextStyle(
-                    fontSize: 12,
-                    height: 1.6,
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
+              if (model.clients.isNotEmpty)
                 option(
                   'swipe-clients',
                   words(context, '左右滑动切换应用', 'Swipe to switch apps'),
@@ -599,7 +544,7 @@ class AppearanceSettingsPage extends StatelessWidget {
                   (value) =>
                       model.setClientNavigationPreference('swipe', value),
                 ),
-              ]),
+            ]),
             section(words(context, '项目文件', 'Project files'), [
               option(
                 'showFileThumbnails',

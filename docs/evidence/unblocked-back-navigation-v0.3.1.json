@@ -1,0 +1,73 @@
+{
+  "change": "Unblocked local back navigation and removal of duplicate list menu",
+  "version": "0.3.1+4",
+  "sourceBase": "334da8e6c13bb77aee00fdafae4ebd84350a26a2",
+  "sourceManifestSha256": "16666957a593d37b9188ead8add44e3354480a0a066b928435d14500a8f92bc2",
+  "tests": {
+    "isolatedFinalFocusedPassed": 101,
+    "postErrorBannerFocusedPassed": 29,
+    "gitAndConsentFocusedPassed": 56,
+    "mergedInitialPassed": 148,
+    "mergedInitialOldNavigationFailures": 2,
+    "mergedCorrectedFocusedPassed": 24,
+    "countsOverlap": true,
+    "staticAnalysis": "passed in isolated and main workspaces",
+    "fullSuiteRerun": false,
+    "latestSimulatorInteractionSuiteRun": false
+  },
+  "simulator": {
+    "name": "Bridge Parity iPhone",
+    "os": "iOS27.2",
+    "entrypoint": "lib/main.dart",
+    "mode": "debug",
+    "dataFilesPreserved": 10,
+    "signingStorageIdentityUnchanged": true,
+    "installedPayloadMatched": true,
+    "launchVerified": true,
+    "savedOnlineComputerVisible": true,
+    "uninstallPerformed": false,
+    "physicalDeviceTested": false,
+    "liveBackGestureVerified": false,
+    "liveUiControlLimitation": "Device Hub window unavailable to computer-use control"
+  },
+  "scope": {
+    "parallelEventRefactorIncludedInInstalledApp": false,
+    "parallelEventChangesPreservedInMain": true,
+    "androidBuilt": false,
+    "publishedNewArtifact": false
+  },
+  "logs": {
+    "focused-5.log": {
+      "sha256": "51b1db52dd253c5592b49a6c20a340e604a1b669f3750959e991e54ce1d836f3",
+      "bytes": 10635
+    },
+    "focused-final.log": {
+      "sha256": "02b4dd61c2459cb95641395458f1582332ba5c7c80d62941f682cb79fb88cd87",
+      "bytes": 18216
+    },
+    "last-focus.log": {
+      "sha256": "02c003e0506979d22ddcc0b2fe5793ba7e93f95fa058f9db9e18b65259882dad",
+      "bytes": 5223
+    },
+    "analyze-installed.log": {
+      "sha256": "b90617b784789cfc12f1f2230ca1569a998e7c62f252a920e42b3559ecd52418",
+      "bytes": 96
+    },
+    "simulator-build.log": {
+      "sha256": "b1f3c1a60fb005db6a61d51ef542df98c06d25c0e3998877fac53deb70263da6",
+      "bytes": 458
+    },
+    "back-navigation-merged-tests.log": {
+      "sha256": "cc62b3e9c6851609416e3ee0e47410860807015cca2a5c5c5a7c46dbf7bd3df5",
+      "bytes": 29455
+    },
+    "back-navigation-merged-final.log": {
+      "sha256": "38b454630767b2f2a0782d5d4e84dc345d9554b0dbe5997fcb7d5c2c822d5c61",
+      "bytes": 4744
+    },
+    "back-navigation-merged-analyze.log": {
+      "sha256": "4e5b09e27c38215852a9ba0fae52322e9b7f1cfb994268e2e3eb4f9232ff3af9",
+      "bytes": 96
+    }
+  }
+}

@@ -110,7 +110,7 @@ void main() {
       );
       expect(find.text('设计工作室的 MacBook Pro / Design Studio'), findsOneWidget);
       expect(find.byKey(const Key('provider-picker')), findsOneWidget);
-      for (final action in ['bridge-mobile-menu', 'new-chat']) {
+      for (final action in ['new-chat']) {
         expect(
           tester.getRect(find.byKey(ValueKey(action))).right,
           lessThanOrEqualTo(320),

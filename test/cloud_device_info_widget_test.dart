@@ -275,6 +275,16 @@ void main() {
 
       await tester.tap(find.byKey(const Key('paste-cloud-pairing-qr')));
       await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('cloud-pairing-code')))
+            .controller!
+            .text,
+        'test-qr',
+      );
+      expect(repository.pairingScans, isEmpty);
+      await tester.tap(find.byKey(const Key('submit-cloud-pairing-code')));
+      await tester.pumpAndSettle();
       expect(find.text('Waiting for desktop approval'), findsOneWidget);
       expect(repository.pairingScans, ['test-qr']);
       expect(repository.connects, 0);

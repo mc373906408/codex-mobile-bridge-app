@@ -28,7 +28,11 @@ class Vault implements CloudVault {
 
 class Api implements CloudApi {
   @override
-  Stream<String> directoryChanges(String raw, String origin, String accountId) => const Stream.empty();
+  Stream<String> directoryChanges(
+    String raw,
+    String origin,
+    String accountId,
+  ) => const Stream.empty();
   final log = <String>[];
   final savedLogins = <String?>[];
   bool failRefresh = false, failLogout = false;

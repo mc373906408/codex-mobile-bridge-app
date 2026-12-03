@@ -380,8 +380,13 @@ class _ChatScrollPosition extends ScrollPositionWithSingleContext {
     required this.historyExtent,
     required this.following,
     required this.anchorChanged,
-    super.oldPosition,
-  }) : super(keepScrollOffset: false);
+    ScrollPosition? oldPosition,
+  }) : super(keepScrollOffset: false, oldPosition: oldPosition) {
+    if (oldPosition is _ChatScrollPosition) {
+      _previousMaximum = oldPosition._previousMaximum;
+      _previousViewport = oldPosition._previousViewport;
+    }
+  }
 
   final double? Function() historyExtent;
   final bool Function() following;

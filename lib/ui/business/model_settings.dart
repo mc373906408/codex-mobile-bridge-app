@@ -212,7 +212,9 @@ class _ModelSettingsState extends State<_ModelSettings> {
         if (!codex && effort == '__custom__') 'manualEffort': true,
         if (fastAvailable && fastEdited) 'fastMode': fast,
       });
-      if (mounted) Navigator.pop(context);
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.pop(context);
+      }
     } catch (e) {
       if (mounted) setState(() => error = e);
     } finally {
@@ -268,11 +270,11 @@ class _ModelSettingsState extends State<_ModelSettings> {
         (model != '__custom__' || customModel.text.trim().isNotEmpty) &&
         (effort != '__custom__' || customEffort.text.trim().isNotEmpty);
     return PopScope(
-      canPop: !saving,
+      canPop: true,
       child: BridgePicker(
         key: const Key('model-settings-dialog'),
         title: words(context, '模型设置', 'Model settings'),
-        closeEnabled: !saving,
+        closeEnabled: true,
         width: 460,
         headerSpacing: compact ? 12 : 20,
         headerActions: [
@@ -517,7 +519,7 @@ class _ModelSettingsState extends State<_ModelSettings> {
                 spacing: 8,
                 children: [
                   OutlinedButton(
-                    onPressed: saving ? null : () => Navigator.pop(context),
+                    onPressed: () => Navigator.pop(context),
                     child: Text(words(context, '取消', 'Cancel')),
                   ),
                   _applyButton(context, saveEnabled),

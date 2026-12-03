@@ -1,0 +1,48 @@
+{
+  "repository": "https://github.com/try2love/codex-mobile-bridge",
+  "tag": "v2.2.2",
+  "commit": "4fff15109d6a67d88e42c9577a76db5f843e0ea8",
+  "license": "AGPL-3.0-only",
+  "files": {
+    "icon-light.svg": {
+      "source": "assets/icon-light.svg",
+      "sha256": "7c30e58edf34774fc8b31d769aa4d848d30c0edfc0089c22b585a5b654f110ba"
+    },
+    "icon-dark.svg": {
+      "source": "assets/icon-dark.svg",
+      "sha256": "d583e6039c208279bf085a9841165ca98e873b7adf111d44bcba8f286916819e"
+    },
+    "desktop-light.png": {
+      "source": "desktop/assets/icon.png",
+      "sha256": "e5f5bf9cedc2ed7b9a9df0a4a7512c3f9840d7a3b3124730d7314087ae8d405e"
+    },
+    "desktop-dark.png": {
+      "source": "desktop/assets/icon-dark.png",
+      "sha256": "85903f4a43a466caf591fbed154c3a8ccb33b54e79d92dd0bb07665898cb1917"
+    },
+    "mobile-light.png": {
+      "source": "mobile/ios/BridgePreview/Assets.xcassets/AppIcon.appiconset/icon-1024.png",
+      "sha256": "02e44340ee303e8a0a5b7402a78516a39b833e8e9b0118493321346108a3f491"
+    },
+    "mobile-dark.png": {
+      "source": "mobile/ios/BridgePreview/Assets.xcassets/AppIcon.appiconset/icon-1024-dark.png",
+      "sha256": "23bf2cffe0927ed8d1f384cc8e5acca79ec7152b8988e8b2f5955a9809f6a6d7"
+    },
+    "adaptive-light.png": {
+      "source": "mobile/android/res/drawable-nodpi/ic_launcher_art.png",
+      "sha256": "a794d8e0172eabacad9deb0b91bd73e1a99f424bb844a5a5538f83a55f0d43bb"
+    },
+    "adaptive-dark.png": {
+      "source": "mobile/android/res/drawable-night-nodpi/ic_launcher_art.png",
+      "sha256": "65fc80a58413aac3951a9ed6e03998da04a8565addcdcca560a9567c87d45935"
+    },
+    "notification.xml": {
+      "source": "mobile/android/res/drawable/ic_notification.xml",
+      "sha256": "32f3e10485c410212f3353ac5d8d571cc0796c90e0083b0ab64430b4e452024a"
+    },
+    "desktop.ico": {
+      "source": "desktop/assets/icon.ico",
+      "sha256": "f4ece9cb7f50b13b59e3c60e996c740c31055c33f48c5df8f1ad84e4a5179977"
+    }
+  }
+}

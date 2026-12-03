@@ -205,11 +205,11 @@ class _ContextUsageDialogState extends State<_ContextUsageDialog> {
       final unavailable = supported ? _unavailable(context, current) : null;
       final colors = Theme.of(context).colorScheme;
       return PopScope(
-        canPop: !_submitting,
+        canPop: true,
         child: BridgePicker(
           key: const Key('context-usage-dialog'),
           title: _usageTitle(context),
-          closeEnabled: !_submitting,
+          closeEnabled: true,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [

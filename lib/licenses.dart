@@ -11,7 +11,9 @@ void registerAppLicenses() {
         'IBM Plex',
       ], await rootBundle.loadString('assets/fonts/$name-OFL.txt'));
     }
-    final vnt = await rootBundle.loadString('third_party/bridge-vnt/vendor/vnt-core/LICENSE');
+    final vnt = await rootBundle.loadString(
+      'third_party/bridge-vnt/vendor/vnt-core/LICENSE',
+    );
     yield LicenseEntryWithLineBreaks(['VNT application core 2.0.11'], vnt);
   });
 }

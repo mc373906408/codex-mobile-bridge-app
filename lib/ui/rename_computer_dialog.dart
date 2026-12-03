@@ -71,7 +71,7 @@ class _RenameComputerDialogState extends State<_RenameComputerDialog> {
         widget.computer,
         _name.text,
       );
-      if (!mounted) return;
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
       if (saved) {
         Navigator.pop(context);
       } else {
@@ -90,7 +90,7 @@ class _RenameComputerDialogState extends State<_RenameComputerDialog> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: widget.model,
     builder: (context, _) => PopScope(
-      canPop: !_saving,
+      canPop: true,
       child: Theme.of(context).platform == TargetPlatform.iOS
           ? _cupertinoDialog()
           : _materialDialog(),
@@ -122,7 +122,7 @@ class _RenameComputerDialogState extends State<_RenameComputerDialog> {
       ),
       actions: [
         CupertinoDialogAction(
-          onPressed: _saving ? null : () => Navigator.pop(context),
+          onPressed: () => Navigator.pop(context),
           child: Text(s.t('Cancel')),
         ),
         CupertinoDialogAction(
@@ -169,7 +169,7 @@ class _RenameComputerDialogState extends State<_RenameComputerDialog> {
       ),
       actions: [
         TextButton(
-          onPressed: _saving ? null : () => Navigator.pop(context),
+          onPressed: () => Navigator.pop(context),
           child: Text(s.t('Cancel')),
         ),
         FilledButton(

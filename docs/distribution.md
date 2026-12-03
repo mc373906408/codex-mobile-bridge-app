@@ -121,11 +121,11 @@ test devices) or the intended `--export-options-plist`. A TestFlight export uses
 the App Store distribution path and must be uploaded to App Store Connect.
 No Apple signing material is bundled in the unsigned download.
 
-## v0.3.0 iOS-only release
+## v0.3.x iOS-only releases
 
-The explicitly requested v0.3.0 delivery contains only the ordinary unsigned iOS
+The explicitly requested v0.3.0 delivery and its v0.3.1 icon/navigation correction contain only the ordinary unsigned iOS
 IPA, matching source, build verification and SHA-256 checksums. It is built locally
-from `0.3.0+3` and uploaded to a draft Release; downloaded assets are checked before
+from the matching version (`0.3.0+3`, then `0.3.1+4`) and uploaded to a draft Release; downloaded assets are checked before
 publication. The commit and annotated tag carry `[skip ci]` to avoid triggering
 Android or remote builds. The normal two-platform workflow below is unchanged and
 is not claimed to have passed for this iOS-only release. See the

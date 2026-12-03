@@ -1,0 +1,35 @@
+{
+  "change": "Visible pairing code input with explicit submission",
+  "version": "0.3.1+4",
+  "tests": {
+    "focusedPassed": 34,
+    "staticAnalysis": "passed"
+  },
+  "simulator": {
+    "name": "Bridge Parity iPhone",
+    "os": "iOS27.2",
+    "ordinaryEntrypoint": "lib/main.dart",
+    "dataFilesPreserved": 7,
+    "signingStorageIdentityUnchanged": true,
+    "installedPayloadMatched": true,
+    "launchVerified": true,
+    "uninstallPerformed": false,
+    "physicalDeviceTested": false
+  },
+  "sourceBase": "334da8e6c13bb77aee00fdafae4ebd84350a26a2",
+  "sourceManifestSha256": "31991959fa9496d4bf534f376294f3dc5485bd4109e476a9bfb8ddcb8e45f2f1",
+  "logs": {
+    "pairing-input-isolated-analyze-2.log": {
+      "sha256": "4a009d4cda573243707c7d4861b8c4e04d45dec635e7bc807cb33281cb2807ab",
+      "bytes": 96
+    },
+    "pairing-input-isolated-test-2.log": {
+      "sha256": "1e8250eee1c9ed851f4bb421f977a738eeff7a5340a2c20f948fba358c7976af",
+      "bytes": 6733
+    },
+    "pairing-input-simulator-build.log": {
+      "sha256": "18a832e3086fc254e7bf1c5496c654dedec7403c44c9b0e723be933a03c7046b",
+      "bytes": 532
+    }
+  }
+}

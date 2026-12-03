@@ -192,21 +192,74 @@ extension BridgeSessionWrites on BridgeViewModel {
       revision: _draftRevision,
       options: jsonEncode(draftOptions),
     );
+    await _saveDraftFor(session, account, draft);
+  }
+
+  Future<void> _saveDraftFor(
+    SessionRef session,
+    String account,
+    Draft draft,
+  ) async {
+    final key = (session, account);
+    final previous = _retainedDrafts[key];
+    if (previous == null || previous.revision <= draft.revision) {
+      _retainedDrafts[key] = draft;
+    }
     try {
       await repository.saveDraft(session, account, draft);
-      if (selected == session &&
+      if (identical(_retainedDrafts[key], draft)) {
+        _retainedDrafts.remove(key);
+        _draftSaveFailures.remove(key);
+      }
+      if (!_disposed &&
+          selected == session &&
           _draftAccount == account &&
           _draftRevision == draft.revision) {
         _draftFailed = false;
         _notify();
       }
     } catch (value) {
-      if (selected == session && _draftAccount == account) {
+      if (identical(_retainedDrafts[key], draft)) _draftSaveFailures.add(key);
+      if (!_disposed &&
+          selected == session &&
+          _draftAccount == account &&
+          _draftRevision == draft.revision) {
         _draftFailed = true;
         error = value;
         _notify();
       }
     }
+  }
+
+  Future<void> _clearSubmittedDraft(
+    SessionSnapshot current,
+    int revision,
+  ) async {
+    final key = (current.session, current.accountIdentity);
+    var saved =
+        _retainedDrafts[key] ??
+        await repository.draft(current.session, current.accountIdentity);
+    final retained = _retainedDrafts[key];
+    if (retained != null && retained.revision >= saved.revision) {
+      saved = retained;
+    }
+    if (saved.revision != revision) return;
+    if (_draftReady &&
+        selected == current.session &&
+        _draftAccount == current.accountIdentity) {
+      if (_draftRevision != revision) return;
+      draftText = '';
+      attachments = [];
+      draftOptions = {};
+      ++_draftRevision;
+      await flushDraft();
+      return;
+    }
+    await _saveDraftFor(
+      current.session,
+      current.accountIdentity,
+      Draft(text: '', attachments: const [], revision: revision + 1),
+    );
   }
 
   Future<void> send() async {
@@ -305,7 +358,12 @@ extension BridgeSessionWrites on BridgeViewModel {
         );
       }
       // A background transition invalidates read generations, not an acknowledged write.
-      if (!sameDraft()) return;
+      if (!sameDraft()) {
+        if (result.kind == OutcomeKind.accepted) {
+          await _clearSubmittedDraft(current, revision);
+        }
+        return;
+      }
       if (result.kind == OutcomeKind.accepted && _draftRevision == revision) {
         draftText = '';
         attachments = [];
@@ -420,39 +478,49 @@ extension BridgeSessionWrites on BridgeViewModel {
 
   Future<void> connectSession() async {
     if (!canConnectSession) return;
-    final generation = _selectionGeneration;
-    _sessionConnectGeneration = generation;
+    final current = snapshot!, generation = _selectionGeneration;
+    final key = (current.session, current.accountIdentity);
+    if (!_sessionConnections.add(key)) return;
+    error = null;
+    _notify();
     try {
-      await perform((value, id) async {
-        final unresolved = await repository.pending(
-          value.session,
-          value.accountIdentity,
-        );
-        if (!_current(generation, value.session) ||
-            !foreground ||
-            !authenticated) {
-          throw StateError('Operation cancelled');
-        }
-        if (!fresh || snapshot?.accountIdentity != value.accountIdentity) {
-          throw StateError(
-            'Session state or account changed. Refresh before trying again',
-          );
-        }
-        if (unresolved.any(
-          (operation) =>
-              const {'resume', 'reconnect'}.contains(operation.action),
-        )) {
-          throw StateError(
-            'Previous submission is unresolved; it was not replayed',
-          );
-        }
-        return repository.resume(value, id);
-      });
-    } finally {
-      if (_sessionConnectGeneration == generation) {
-        _sessionConnectGeneration = null;
+      final unresolved = await repository.pending(
+        current.session,
+        current.accountIdentity,
+      );
+      if (!_current(generation, current.session) ||
+          !foreground ||
+          !authenticated) {
+        return;
       }
+      if (!fresh || snapshot?.accountIdentity != current.accountIdentity) {
+        throw StateError(
+          'Session state or account changed. Refresh before trying again',
+        );
+      }
+      if (unresolved.any(
+        (operation) => const {'resume', 'reconnect'}.contains(operation.action),
+      )) {
+        throw StateError(
+          'Previous submission is unresolved; it was not replayed',
+        );
+      }
+      final result = await repository.resume(current, repository.newId());
+      if (!_current(generation, current.session)) return;
+      if (result.kind != OutcomeKind.accepted) error = result.message;
+      await _applySnapshot(
+        await repository.snapshot(current.session),
+        generation,
+      );
+    } catch (value) {
+      if (_current(generation, current.session)) error = value;
+    } finally {
+      await _reloadPending(current);
+      _sessionConnections.remove(key);
       _notify();
+      if (_current(generation, current.session)) {
+        await _resumeAfterWrite(current.session);
+      }
     }
   }
 
@@ -487,6 +555,7 @@ extension BridgeSessionWrites on BridgeViewModel {
     String title,
     String text, {
     int? expectedConnection,
+    bool Function()? reveal,
     Map<String, Object?> options = const {},
   }) async {
     final target = computer;
@@ -498,7 +567,7 @@ extension BridgeSessionWrites on BridgeViewModel {
       reportError('Connection changed; reopen the new chat dialog');
       return;
     }
-    final generation = _connectionGeneration;
+    final generation = _connectionGeneration, selection = _selectionGeneration;
     busy = true;
     _notify();
     try {
@@ -528,7 +597,11 @@ extension BridgeSessionWrites on BridgeViewModel {
       archived = false;
       await refreshSessions();
       busy = false;
-      if (result.createdSession case final session?) await openSession(session);
+      if (selection == _selectionGeneration && (reveal?.call() ?? true)) {
+        if (result.createdSession case final session?) {
+          await openSession(session);
+        }
+      }
     } catch (value) {
       if (computer?.id == target.id) error = value;
     } finally {

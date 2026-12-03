@@ -186,7 +186,7 @@ void main() {
       );
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
-      expect(find.byKey(dialogKey), findsOneWidget);
+      expect(find.byKey(dialogKey), findsNothing);
       gate.complete(
         const UmengTestConsentState(
           eligible: true,

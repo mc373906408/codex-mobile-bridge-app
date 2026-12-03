@@ -54,14 +54,14 @@ void main() {
   });
 
   testWidgets(
-    'tabs preserve connection, session, draft and list state without writes',
+    'return and tabs preserve connection and saved draft without remote writes',
     (tester) async {
       final repository = FakeRepository();
       final model = BridgeViewModel(repository);
       await model.initialize();
       await model.selectComputer(computerA);
       await model.openSession(sessionA);
-      // Wide layout exposes tabs while a conversation is open.
+      // The primary tabs are available after returning to the list.
       tester.view.physicalSize = const Size(1024, 900);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
@@ -76,14 +76,19 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 350));
       final connects = repository.connects;
-      for (final tab in ['settings', 'computers', 'computers', 'chats']) {
+      for (final tab in ['computers', 'settings', 'computers', 'chats']) {
         await selectDestination(tester, tab);
         await tester.pumpAndSettle();
         expect(model.computer, computerA);
-        expect(model.selected, sessionA);
-        expect(model.draftText, 'Keep this local draft');
+        expect(model.selected, isNull);
+        expect(
+          (await repository.draft(sessionA, 'account-a')).text,
+          'Keep this local draft',
+        );
         expect(repository.connects, connects);
       }
+      await tester.tap(find.text('A quieter workspace'));
+      await tester.pumpAndSettle();
       expect(
         tester
             .widget<TextField>(find.byKey(const Key('composer')))
@@ -117,41 +122,46 @@ void main() {
     },
   );
 
-  testWidgets('phone details hide tabs and system back saves draft', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(390, 844);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    final repository = FakeRepository();
-    final model = BridgeViewModel(repository);
-    await model.initialize();
-    await model.selectComputer(computerA);
-    await model.openSession(sessionA);
-    await tester.pumpWidget(
-      BridgeApp(repository: repository, viewModel: model),
-    );
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('tab-chats')), findsNothing);
-    await tester.enterText(
-      find.byKey(const Key('composer')),
-      'Draft before back',
-    );
-    await tester.binding.handlePopRoute();
-    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
-    await tester.pumpAndSettle();
-    expect(model.selected, isNull);
-    expect(model.computer, computerA);
-    expect(find.byKey(const Key('bridge-mobile-menu')), findsOneWidget);
-    expect(
-      (await repository.draft(sessionA, 'account-a')).text,
-      'Draft before back',
-    );
-    await tester.pumpWidget(const SizedBox.shrink());
-    model.dispose();
-    await tester.pump();
-  });
+  testWidgets(
+    'phone details hide tabs and system back restores them with the saved draft',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final repository = FakeRepository();
+      final model = BridgeViewModel(repository);
+      await model.initialize();
+      await model.selectComputer(computerA);
+      await model.openSession(sessionA);
+      await tester.pumpWidget(
+        BridgeApp(repository: repository, viewModel: model),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('tab-chats')), findsNothing);
+      await tester.enterText(
+        find.byKey(const Key('composer')),
+        'Draft before back',
+      );
+      await tester.binding.handlePopRoute();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pumpAndSettle();
+      expect(model.selected, isNull);
+      expect(model.computer, computerA);
+      expect(find.byKey(const Key('bridge-mobile-menu')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('tab-chats')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(
+        (await repository.draft(sessionA, 'account-a')).text,
+        'Draft before back',
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      model.dispose();
+      await tester.pump();
+    },
+  );
 
   testWidgets('high contrast removes all backdrop filters', (tester) async {
     await tester.pumpWidget(

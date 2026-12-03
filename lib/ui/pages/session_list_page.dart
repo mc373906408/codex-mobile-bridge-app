@@ -7,14 +7,12 @@ import '../../data/bridge_repository.dart';
 import '../../data/session_time.dart';
 import '../../l10n/strings.dart';
 import '../dialogs.dart';
-import '../provider_name.dart';
 import 'session_environment_notice.dart';
 import 'session_list_header.dart';
 import 'session_list_tile.dart';
 import 'client_list_swipe.dart';
 import '../business/session_actions.dart';
 import '../business/common.dart';
-import '../design/viewport_panel_anchor.dart';
 
 const _otherChatsGroup = '__other_chats__';
 const _pinnedChatsSection = '__pinned_chats__';
@@ -28,7 +26,6 @@ class SessionListPage extends StatelessWidget {
     required this.onInbox,
     required this.onCancelConnection,
     this.inboxUnreadCount,
-    this.menu,
   });
 
   final BridgeViewModel model;
@@ -36,7 +33,6 @@ class SessionListPage extends StatelessWidget {
   final VoidCallback onInbox;
   final VoidCallback onCancelConnection;
   final int? inboxUnreadCount;
-  final Widget? menu;
 
   bool get _canInteract => model.authenticated && !model.busy;
   String get _computerName => model.computerName(model.computer!);
@@ -68,101 +64,20 @@ class SessionListPage extends StatelessWidget {
                     SliverToBoxAdapter(child: _empty(context))
                   else
                     _rows(context),
-                  if (menu == null &&
+                  if (!model.authenticated &&
                       model.computer?.connectionType == ConnectionType.direct)
                     SliverToBoxAdapter(child: _disconnect(context)),
                   SliverToBoxAdapter(
-                    child: SizedBox(height: menu == null ? 120 : 8),
+                    child: SizedBox(height: !model.authenticated ? 120 : 8),
                   ),
                 ],
               ),
             ),
           ),
         ),
-        if (menu != null &&
-            model.authenticated &&
-            model.clientNavigationPreference('dock'))
-          ViewportPanelAnchor(
-            kind: ViewportPanelObstacle.clientNavigation,
-            child: _clientDock(context),
-          ),
       ],
     ),
   );
-
-  Widget _clientDock(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final clients = model.clients
-        .where(
-          (client) =>
-              client.enabled &&
-              model.clientNavigationPreference(
-                'switch:${model.clientNavigationKey(client)}',
-              ),
-        )
-        .toList();
-    if (clients.isEmpty) return const SizedBox.shrink();
-    return SafeArea(
-      top: false,
-      child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 16),
-        decoration: BoxDecoration(
-          border: Border(top: BorderSide(color: colors.outlineVariant)),
-        ),
-        child: LayoutBuilder(
-          builder: (context, bounds) => SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                for (final client in clients)
-                  SizedBox(
-                    width: bounds.maxWidth / clients.length.clamp(1, 4),
-                    child: TextButton(
-                      key: ValueKey((
-                        'client-dock',
-                        client.provider,
-                        client.entry,
-                      )),
-                      onPressed: _canInteract
-                          ? () => model.selectClient(client)
-                          : null,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        spacing: 4,
-                        children: [
-                          Image.asset(
-                            'assets/client-icons/${client.provider.name}.png',
-                            width: 20,
-                            height: 20,
-                            errorBuilder: (_, _, _) =>
-                                const Icon(Icons.apps, size: 20),
-                          ),
-                          Text(
-                            client.name.isNotEmpty
-                                ? client.name
-                                : providerName(client.provider),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight:
-                                  client.provider == model.provider &&
-                                      client.entry == model.entry
-                                  ? FontWeight.w700
-                                  : FontWeight.w400,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
 
   Widget _heading(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -173,7 +88,6 @@ class SessionListPage extends StatelessWidget {
         onInbox: onInbox,
         onCancelConnection: onCancelConnection,
         inboxUnreadCount: inboxUnreadCount,
-        menu: menu,
       ),
       if (model.environmentIssues.isNotEmpty)
         SessionEnvironmentNotice(

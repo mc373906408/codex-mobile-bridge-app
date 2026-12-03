@@ -147,7 +147,6 @@ class BridgeViewModel extends ChangeNotifier {
     final settings = computers is Map ? computers[computer?.id] : null;
     final value = settings is Map ? settings[key] : null;
     if (value is bool) return value;
-    if (key == 'dock') return presentation['hideClientDock'] != true;
     return fallback;
   }
 
@@ -349,7 +348,12 @@ class BridgeViewModel extends ChangeNotifier {
   bool _recoveringCloud = false;
   bool loading = false;
   bool loadingHistory = false;
-  bool busy = false;
+  bool _busy = false;
+  bool get busy => _busy || connectingSession;
+  set busy(bool value) => _busy = value;
+  final Map<(SessionRef, String), Draft> _retainedDrafts = {};
+  final Set<(SessionRef, String)> _draftSaveFailures = {};
+  final Set<(SessionRef, String)> _sessionConnections = {};
   bool fresh = false;
   int _composerStopRevision = 0;
   bool initialized = false;
@@ -366,9 +370,16 @@ class BridgeViewModel extends ChangeNotifier {
   bool _draftFailed = false;
   int _connectionGeneration = 0;
   int _selectionGeneration = 0;
-  int? _sessionConnectGeneration;
-  bool get connectingSession =>
-      _sessionConnectGeneration == _selectionGeneration;
+  bool get connectingSession {
+    final current = snapshot;
+    return current != null &&
+        selected == current.session &&
+        _sessionConnections.contains((
+          current.session,
+          current.accountIdentity,
+        ));
+  }
+
   bool get hasPendingSessionConnection => pending.any(
     (operation) => const {'resume', 'reconnect'}.contains(operation.action),
   );

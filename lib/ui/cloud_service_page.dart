@@ -173,7 +173,7 @@ class _CloudServicePageState extends State<CloudServicePage> {
         ),
       );
       return PopScope(
-        canPop: !cloud.busy,
+        canPop: true,
         child: Scaffold(
           extendBodyBehindAppBar: true,
           appBar: BridgeNavigationBar(

@@ -8,10 +8,10 @@ import '../../l10n/strings.dart';
 import '../../viewmodels/cloud_view_model.dart';
 import '../../notifications/notification_controller.dart';
 import '../cloud_home.dart';
-import '../business/appearance_settings.dart';
 import '../business/common.dart';
 import '../business/history_transfer.dart';
 import '../design/bridge_theme.dart';
+import '../design/shared_typography.dart';
 import '../design/viewport_panel_anchor.dart';
 import '../pages/chat_page.dart';
 import '../pages/connection_page.dart';
@@ -62,7 +62,6 @@ class _BridgeShellState extends State<BridgeShell> {
       return;
     }
     final model = widget.model;
-    if (model.busy) return;
     if (widget.navigation.tab == AppTab.chats && model.selected != null) {
       if (_chatPage.currentState?.backFromWorkspace() == true) return;
       model.backToSessions();
@@ -88,15 +87,25 @@ class _BridgeShellState extends State<BridgeShell> {
       }
     });
     return PopScope<Object?>(
-      canPop: tab == AppTab.computers && !model.busy,
+      canPop: tab == AppTab.computers,
       onPopInvokedWithResult: (didPop, result) {
         if (!didPop) _back();
       },
       child: Scaffold(
         extendBody: !connected,
-        bottomNavigationBar: connected
-            ? null
-            : BridgeTabBar(navigation: widget.navigation, strings: s),
+        bottomNavigationBar: Offstage(
+          offstage:
+              MediaQuery.viewInsetsOf(context).bottom > 0 ||
+              tab == AppTab.chats && model.selected != null,
+          child: BridgeSharedTypography.native(
+            context,
+            child: BridgeVisualEnvironment(
+              reduceTransparency: BridgeVisualEnvironment.opaque(context),
+              nativeGlass: BridgeVisualEnvironment.usesNativeGlass(context),
+              child: BridgeTabBar(navigation: widget.navigation, strings: s),
+            ),
+          ),
+        ),
         body: SafeArea(
           bottom: connected,
           child: ViewportPanelScope(
@@ -131,32 +140,46 @@ class _BridgeShellState extends State<BridgeShell> {
                       ),
                       TickerMode(
                         enabled: tab == AppTab.chats,
-                        child: Column(
-                          children: [
-                            if (model.loading)
-                              const LinearProgressIndicator(minHeight: 2),
-                            if (model.relayRecovering && !model.loading)
-                              Padding(
-                                padding: const EdgeInsets.all(12),
-                                child: Row(
-                                  children: [
-                                    const CupertinoActivityIndicator(radius: 8),
-                                    const SizedBox(width: 10),
-                                    Expanded(
-                                      child: Text(
-                                        s.notice(
-                                          'Reconnecting to the desktop…',
+                        child: BridgeVisualEnvironment(
+                          reduceTransparency: BridgeVisualEnvironment.opaque(
+                            context,
+                          ),
+                          nativeGlass: BridgeVisualEnvironment.usesNativeGlass(
+                            context,
+                          ),
+                          flatSharedPages: model.authenticated,
+                          child: BridgeSharedTypography(
+                            enabled: model.authenticated,
+                            child: Column(
+                              children: [
+                                if (model.loading)
+                                  const LinearProgressIndicator(minHeight: 2),
+                                if (model.relayRecovering && !model.loading)
+                                  Padding(
+                                    padding: const EdgeInsets.all(12),
+                                    child: Row(
+                                      children: [
+                                        const CupertinoActivityIndicator(
+                                          radius: 8,
                                         ),
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .bodySmall,
-                                      ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Text(
+                                            s.notice(
+                                              'Reconnecting to the desktop…',
+                                            ),
+                                            style: Theme.of(context)
+                                                .textTheme
+                                                .bodySmall,
+                                          ),
+                                        ),
+                                      ],
                                     ),
-                                  ],
-                                ),
-                              ),
-                            Expanded(child: _chatArea(context)),
-                          ],
+                                  ),
+                                Expanded(child: _chatArea(context)),
+                              ],
+                            ),
+                          ),
                         ),
                       ),
                       TickerMode(
@@ -174,18 +197,15 @@ class _BridgeShellState extends State<BridgeShell> {
                           model: model,
                           computer: model.computer!,
                           progress: progress,
-                          obstacles: _panelGeometry
-                              .obstacles(
-                                narrow: MediaQuery.sizeOf(context).width <= 720,
-                                chat: model.selected != null,
-                              )
-                              .toList(),
+                          obstacles: model.selected != null
+                              ? _panelGeometry.obstacles.toList()
+                              : const [],
                         ),
                       ),
                     ),
                   if (model.showError)
                     Positioned(
-                      left: 0,
+                      left: connected && model.selected != null ? 56 : 0,
                       right: 0,
                       top: 4,
                       child: _error(context),
@@ -287,7 +307,6 @@ class _BridgeShellState extends State<BridgeShell> {
       model: model,
       strings: s,
       onInbox: () => _inbox(context),
-      menu: model.authenticated ? _mobileMenu(context) : null,
       inboxUnreadCount:
           widget.notifications?.inbox
               .where((entry) => !model.readInbox.contains(entry.id))
@@ -351,7 +370,6 @@ class _BridgeShellState extends State<BridgeShell> {
                     model: model,
                     strings: widget.strings,
                     showBack: !wide,
-                    menu: _mobileMenu(context),
                   ),
                 ),
               ),
@@ -380,102 +398,6 @@ class _BridgeShellState extends State<BridgeShell> {
       );
     },
   );
-
-  Widget _mobileMenu(BuildContext context) {
-    final model = widget.model;
-    final items = [
-      (
-        'computers',
-        Icons.desktop_windows_outlined,
-        words(context, '返回电脑列表', 'Back to computers'),
-      ),
-      (
-        'inbox',
-        Icons.notifications_none,
-        words(context, '通知收件箱', 'Notification inbox'),
-      ),
-      ('refresh', Icons.refresh, words(context, '刷新页面', 'Reload page')),
-      (
-        'appearance',
-        Icons.palette_outlined,
-        words(context, '外观与显示', 'Appearance'),
-      ),
-      if (model.selected == null)
-        (
-          'dock',
-          Icons.apps,
-          !model.clientNavigationPreference('dock')
-              ? words(context, '显示底部 APP 图标', 'Show icons')
-              : words(context, '隐藏底部 APP 图标', 'Hide icons'),
-        ),
-      (
-        'settings',
-        Icons.settings_outlined,
-        words(context, '手机设置', 'Mobile settings'),
-      ),
-    ];
-    return PopupMenuButton<String>(
-      key: const Key('bridge-mobile-menu'),
-      tooltip: words(context, '更多', 'More'),
-      icon: const Icon(Icons.more_horiz),
-      enabled: true,
-      itemBuilder: (_) => [
-        for (final (id, icon, label) in items)
-          PopupMenuItem(
-            value: id,
-            key: ValueKey('mobile-menu-$id'),
-            enabled:
-                (id != 'inbox' || widget.notifications != null) &&
-                (id != 'refresh' || !model.busy),
-            child: Row(
-              spacing: 10,
-              children: [
-                Icon(icon, size: 18),
-                Flexible(child: Text(label)),
-              ],
-            ),
-          ),
-      ],
-      onSelected: (id) async {
-        switch (id) {
-          case 'computers':
-            await model.flushDraft();
-            if (mounted) widget.navigation.select(AppTab.computers);
-          case 'inbox':
-            _inbox(context);
-          case 'refresh':
-            if (model.selected case final session?) {
-              await model.openSession(session);
-            } else {
-              await model.refreshSessions();
-            }
-          case 'appearance':
-            await openAppearanceSettings(context, model);
-          case 'dock':
-            model.setClientNavigationPreference(
-              'dock',
-              !model.clientNavigationPreference('dock'),
-            );
-          case 'settings':
-            await Navigator.push<void>(
-              context,
-              MaterialPageRoute(
-                builder: (context) => BridgeVisualEnvironment(
-                  reduceTransparency: BridgeVisualEnvironment.opaque(context),
-                  nativeGlass: BridgeVisualEnvironment.usesNativeGlass(context),
-                  child: Scaffold(
-                    appBar: AppBar(
-                      title: Text(words(context, '手机设置', 'Mobile settings')),
-                    ),
-                    body: widget.settings,
-                  ),
-                ),
-              ),
-            );
-        }
-      },
-    );
-  }
 
   void _inbox(BuildContext context) {
     final model = widget.model, s = widget.strings;

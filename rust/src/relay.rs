@@ -1019,9 +1019,7 @@ impl Relay {
         let runtime = bridge_vnt::Runtime::start(settings);
         #[cfg(test)]
         let runtime = vnt_fixture_test::fixture_runtime(settings);
-        let runtime = runtime
-            .await
-            .map_err(|_| BridgeError::Network)?;
+        let runtime = runtime.await.map_err(|_| BridgeError::Network)?;
         let mut request = "ws://bridge-vnt/bridge-vnt"
             .into_client_request()
             .map_err(|_| invalid())?;

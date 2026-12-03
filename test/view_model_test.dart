@@ -561,30 +561,26 @@ void main() {
     },
   );
 
-  test(
-    'a failed draft save prevents returning home and losing the editor',
-    () async {
-      repository.onSaveDraft = (_, _, _) async => throw StateError('Disk full');
-      model.editDraft('Keep this unsaved text');
-      await model.backToComputers();
-      expect(model.computer, computerA);
-      expect(model.selected, sessionA);
-      expect(model.draftText, 'Keep this unsaved text');
-      expect(model.draftEditable, isTrue);
-      expect(model.error, isA<StateError>());
-      expect(model.busy, isFalse);
-      expect(model.canSend, isFalse);
-      expect(repository.removedComputerIds, isEmpty);
-
-      repository.onSaveDraft = null;
-      await model.backToComputers();
-      expect(model.computer, isNull);
-      expect(
-        (await repository.draft(sessionA, 'account-a')).text,
-        'Keep this unsaved text',
-      );
-    },
-  );
+  test('a failed draft save permits returning home and restores the retained editor', () async {
+    repository.onSaveDraft = (_, _, _) async => throw StateError('Disk full');
+    model.editDraft('Keep this unsaved text');
+    await model.backToComputers();
+    expect(model.computer, isNull);
+    expect(model.selected, isNull);
+    await model.selectComputer(computerA);
+    await model.openSession(sessionA);
+    expect(model.draftText, 'Keep this unsaved text');
+    expect(model.canSend, isFalse);
+    expect(repository.removedComputerIds, isEmpty);
+    repository.onSaveDraft = null;
+    await model.flushDraft();
+    await model.backToComputers();
+    expect(model.computer, isNull);
+    expect(
+      (await repository.draft(sessionA, 'account-a')).text,
+      'Keep this unsaved text',
+    );
+  });
 
   test('returning home ignores late connection and session results', () async {
     final status = Completer<AuthStatus>();
@@ -615,26 +611,20 @@ void main() {
   });
 
   test(
-    'a pending return home blocks edits, duplicate taps, and reconnects',
+    'a pending draft save does not delay home or overwrite a new connection',
     () async {
       final save = Completer<void>();
       repository.onSaveDraft = (_, _, _) => save.future;
       model.editDraft('Save before returning home');
       final returning = model.backToComputers();
-      await tick();
-      expect(model.busy, isTrue);
+      expect(model.computer, isNull);
       expect(model.draftEditable, isFalse);
       model.editDraft('This edit must not race the save');
-      await model.backToComputers();
+      await returning;
       await model.selectComputer(computerB);
-      final connections = repository.connects;
-      final backgrounding = model.setForeground(false);
-      await tick();
-      await model.setForeground(true);
-      expect(repository.connects, connections);
       save.complete();
-      await Future.wait([returning, backgrounding]);
-      expect(model.computer, isNull);
+      await tick();
+      expect(model.computer, computerB);
       expect(model.busy, isFalse);
       expect(
         (await repository.draft(sessionA, 'account-a')).text,
@@ -644,26 +634,24 @@ void main() {
     },
   );
 
-  test(
-    'returning home cannot interrupt an in-flight write acknowledgement',
-    () async {
-      final result = Completer<OperationOutcome>();
-      repository.onSend = (_, _) => result.future;
-      model.editDraft('Send once');
-      final sending = model.send();
-      await tick();
-      await model.backToComputers();
-      expect(model.computer, computerA);
-      expect(model.selected, sessionA);
-      expect(model.busy, isTrue);
-      result.complete(repository.accepted('first'));
-      await sending;
-      expect(model.draftText, isEmpty);
-      await model.backToComputers();
-      expect(model.computer, isNull);
-      expect(repository.sends, 1);
-    },
-  );
+  test('returning home detaches an in-flight write without losing its acknowledgement', () async {
+    final result = Completer<OperationOutcome>();
+    repository.onSend = (_, _) => result.future;
+    model.editDraft('Send once');
+    final sending = model.send();
+    await tick();
+    await model.backToComputers();
+    expect(model.computer, isNull);
+    expect(model.selected, isNull);
+    result.complete(repository.accepted('first'));
+    await sending;
+    expect(model.computer, isNull);
+    await model.selectComputer(computerA);
+    await model.openSession(sessionA);
+    expect(model.draftText, isEmpty);
+    expect(repository.sends, 1);
+    expect(repository.stops, 0);
+  });
 
   test(
     'removing the active connection clears its editor and stale state',

@@ -954,50 +954,6 @@ class _OfflineChatsState extends State<_OfflineChats> {
                           ),
                         ),
                       ),
-                      if (clients.length > 1 &&
-                          widget.model.clientNavigationPreference('dock'))
-                        Container(
-                          margin: const EdgeInsets.symmetric(horizontal: 16),
-                          decoration: BoxDecoration(
-                            border: Border(
-                              top: BorderSide(color: colors.outlineVariant),
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              for (final item in clients)
-                                Expanded(
-                                  child: TextButton(
-                                    onPressed: () => selectClient(item),
-                                    child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      spacing: 4,
-                                      children: [
-                                        Image.asset(
-                                          'assets/client-icons/${item.provider.name}.png',
-                                          width: 20,
-                                          height: 20,
-                                        ),
-                                        Text(
-                                          clientName(item),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            fontWeight:
-                                                item.provider == provider &&
-                                                    item.entry == entry
-                                                ? FontWeight.w700
-                                                : FontWeight.w400,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
                     ],
                   ),
                 ),

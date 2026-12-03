@@ -28,7 +28,9 @@ class _ConsentDialog extends StatelessWidget {
       final media = MediaQuery.of(context);
       final disabled = controller.busy || !controller.state.interactive;
       Future<void> choose(bool accept) async {
-        if (await controller.decide(accept: accept) && context.mounted) {
+        if (await controller.decide(accept: accept) &&
+            context.mounted &&
+            ModalRoute.of(context)?.isCurrent == true) {
           Navigator.of(context).pop();
         }
       }
@@ -51,7 +53,7 @@ class _ConsentDialog extends StatelessWidget {
           media.size.height - media.viewInsets.vertical < 480;
 
       return PopScope(
-        canPop: !controller.busy,
+        canPop: true,
         child: AlertDialog(
           key: const Key('umeng-test-consent-dialog'),
           scrollable: true,

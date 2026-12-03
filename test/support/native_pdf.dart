@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
@@ -41,17 +40,21 @@ Future<void> waitForPdfFixturePaint(
         render.localToGlobal(Offset.zero);
     final page = control.layout.pageLayouts.first;
     final visible = control.visibleRect;
+    // The fixture rectangle starts 32 PDF points below the top of a 560pt page.
+    // In a short viewport its white margin can occupy more than half the view.
+    final paintedArea = ui.Rect.fromLTRB(
+      page.left + page.width * (32 / 400),
+      page.top + page.height * (32 / 560),
+      page.right - page.width * (32 / 400),
+      page.bottom - page.height * (32 / 560),
+    ).intersect(visible);
+    if (paintedArea.isEmpty) continue;
     final point =
         origin +
         Offset(
-          (page.left + page.width * .8 - visible.left) * control.currentZoom,
-          (page.top +
-                  math.min(
-                    page.height * .3,
-                    control.viewSize.height / (2 * control.currentZoom),
-                  ) -
-                  visible.top) *
+          (paintedArea.left + paintedArea.width * .8 - visible.left) *
               control.currentZoom,
+          (paintedArea.center.dy - visible.top) * control.currentZoom,
         );
     final painted = await tester.runAsync(() async {
       final image = await render.toImage();

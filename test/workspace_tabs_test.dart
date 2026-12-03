@@ -28,7 +28,10 @@ class _WorkspaceRepository extends FakeRepository {
   int terminalSubscriptions = 0;
 
   @override
-  Stream<String> watchUpdates(Computer computer, Map<String, Object?> spec) async* {
+  Stream<String> watchUpdates(
+    Computer computer,
+    Map<String, Object?> spec,
+  ) async* {
     if (spec['kind'] != 'terminal') {
       yield* super.watchUpdates(computer, spec);
       return;
@@ -557,36 +560,33 @@ void main() {
           'limit': 200,
         });
         await tester.binding.handlePopRoute();
-        await tester.pump();
+        await tester.pumpAndSettle();
         expect(
           find.byType(Dialog),
-          findsOneWidget,
-          reason: 'pending writes keep their review visible',
+          findsNothing,
+          reason: 'return takes precedence over a pending write',
         );
-        repository.pendingGit!.complete(OutcomeKind.unknown);
+        final context = tester.element(find.byType(Scaffold).first);
+        unawaited(
+          showDialog<void>(
+            context: context,
+            builder: (_) => const AlertDialog(title: Text('New dialog')),
+          ),
+        );
         await tester.pumpAndSettle();
-        expect(find.byType(Dialog), findsOneWidget);
-        if (action == 'create') {
-          expect(
-            tester
-                .widget<TextField>(
-                  find.descendant(
-                    of: find.byType(Dialog),
-                    matching: find.byType(TextField),
-                  ),
-                )
-                .controller!
-                .text,
-            ' feature/draft ',
-          );
-        }
-        final button = tester.widget<FilledButton>(
-          find.widgetWithText(FilledButton, confirm),
+        repository.pendingGit!.complete(
+          action == 'create' ? OutcomeKind.accepted : OutcomeKind.unknown,
         );
-        expect(button.onPressed, isNull);
+        await tester.pumpAndSettle();
+        expect(
+          find.text('New dialog'),
+          findsOneWidget,
+          reason: 'late completion cannot close a newer route',
+        );
         await tester.pump(const Duration(seconds: 1));
         expect(repository.writes.length, 1);
-        await _tap(tester, find.byTooltip('Close'));
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
         await _unmount(tester, model);
       },
     );
@@ -624,8 +624,6 @@ void main() {
     await tester.enterText(field, 'Keep this exact explanation');
     expect(repository.writes, isEmpty);
     await tester.tap(find.text('Confirm commit'));
-    await tester.pump();
-    await tester.binding.handlePopRoute();
     await tester.pump();
     expect(find.byType(Dialog), findsOneWidget);
     expect(repository.writes.single.$3, {
@@ -1055,7 +1053,7 @@ void main() {
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('workspace-floating-window')), findsNothing);
-      await _tap(tester, find.text('Chats'));
+      await _tap(tester, find.widgetWithText(TextButton, 'Chats'));
       await tester.pump(const Duration(seconds: 11));
       expect(repository.reads, hasLength(2));
       expect(repository.writes, isEmpty);

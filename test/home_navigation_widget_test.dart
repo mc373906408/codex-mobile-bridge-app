@@ -45,14 +45,7 @@ void main() {
           find.byTooltip(locale == 'zh' ? '返回首页' : 'Back to home'),
           findsNothing,
         );
-        expect(
-          tester.getSize(find.byKey(const Key('bridge-mobile-menu'))).width,
-          greaterThanOrEqualTo(48),
-        );
-        expect(
-          tester.getSize(find.byKey(const Key('bridge-mobile-menu'))).height,
-          greaterThanOrEqualTo(48),
-        );
+        expect(find.byKey(const Key('bridge-mobile-menu')), findsNothing);
         expect(tester.takeException(), isNull);
 
         await selectDestination(tester, 'computers');

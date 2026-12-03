@@ -7,22 +7,17 @@ Finder composerButton(String tool) => find.descendant(
 );
 
 Future<void> selectDestination(WidgetTester tester, String destination) async {
-  final tab = find.byKey(ValueKey('tab-$destination')).hitTestable();
-  if (tab.evaluate().isNotEmpty) {
-    await tester.tap(tab);
-  } else {
-    var menu = find.byKey(const Key('bridge-mobile-menu')).hitTestable();
-    if (menu.evaluate().isEmpty) {
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
-      menu = find.byKey(const Key('bridge-mobile-menu')).hitTestable();
-    }
-    if (destination == 'chats' && menu.evaluate().isNotEmpty) return;
-    await tester.tap(menu);
+  if (find.byKey(const Key('tab-computers')).hitTestable().evaluate().isEmpty) {
+    await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(ValueKey('mobile-menu-$destination')));
   }
+  final target = destination == 'inbox' ? 'computers' : destination;
+  await tester.tap(find.byKey(ValueKey('tab-$target')).hitTestable());
   await tester.pumpAndSettle();
+  if (destination == 'inbox') {
+    await tester.tap(find.byKey(const Key('computer-inbox')));
+    await tester.pumpAndSettle();
+  }
 }
 
 Future<void> openComposerTool(WidgetTester tester, String label) async {

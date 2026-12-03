@@ -16,7 +16,6 @@ class SessionListHeader extends StatelessWidget {
     required this.onInbox,
     required this.onCancelConnection,
     this.inboxUnreadCount,
-    this.menu,
   });
 
   final BridgeViewModel model;
@@ -24,7 +23,6 @@ class SessionListHeader extends StatelessWidget {
   final VoidCallback onInbox;
   final VoidCallback onCancelConnection;
   final int? inboxUnreadCount;
-  final Widget? menu;
   static const _referenceTextSize = 16.0;
   static const _inlineTextLimit = 20.0;
 
@@ -34,20 +32,20 @@ class SessionListHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Padding(
     key: const Key('session-list-header'),
-    padding: EdgeInsets.fromLTRB(16, menu == null ? 12 : 4, 16, 12),
+    padding: EdgeInsets.fromLTRB(16, !model.authenticated ? 12 : 4, 16, 12),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _topBar(context),
-        SizedBox(height: menu == null ? 12 : 8),
-        if (menu == null) _search(context) else _inlineFilters(context),
+        SizedBox(height: !model.authenticated ? 12 : 8),
+        if (!model.authenticated) _search(context) else _inlineFilters(context),
       ],
     ),
   );
 
   Widget _topBar(BuildContext context) {
     final picker = _providerPicker(context, _canInteract);
-    if (menu case final mobileMenu?) {
+    if (model.authenticated) {
       return SizedBox(
         height: 48,
         child: Row(
@@ -101,7 +99,6 @@ class SessionListHeader extends StatelessWidget {
                     ?.copyWith(fontSize: 14),
               ),
             ),
-            mobileMenu,
           ],
         ),
       );

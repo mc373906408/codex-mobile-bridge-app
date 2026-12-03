@@ -8,6 +8,8 @@ Status: implemented
 
 ## Decision
 
+[稳定主题与主导航](../bug-fix/2026-11-29-stable-primary-navigation.md)补充刷新边界：相同外观的后台通知不启动主题过渡；有框玻璃忽略未用于材质的表面颜色，不因过渡帧逐个重建平台视图。主导航在聊天内保留同一原生材质；本篇的能力和无障碍规则继续适用。
+
 [Preview 4 手机交互对照](../feature/2026-11-25-bridge-mobile-interaction-parity.md)改用实色共用页面。本篇的原生玻璃装饰、回退和无障碍边界只约束仍使用玻璃的非共用页面。
 
 支持 iOS 26 API 的构建和设备通过 Flutter platform view 使用 UIKit `UIGlassEffect(style: .clear)`，alpha 保持 1，由系统决定材质；控件内容、点击与语义仍由 Flutter 持有。只读通道查询原生能力，Xcode/系统不支持时回退 Flutter，减少透明度和高对比度使用不透明底色。UIKit 装饰视图不接收手势，不创建第二份可访问性控件。

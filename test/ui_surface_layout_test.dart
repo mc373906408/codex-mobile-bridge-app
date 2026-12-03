@@ -498,15 +498,28 @@ void main() {
     ]..sort((first, second) => first.$1.compareTo(second.$1));
     final anchor = seen.first.$2;
     expect(anchor.hitTestable(), findsOneWidget);
+    final anchorTop = tester.getTopLeft(anchor).dy;
     tester.view.viewInsets = const FakeViewPadding(bottom: 270);
     await tester.pumpAndSettle();
-    expect(anchor.hitTestable(), findsOneWidget, reason: 'keyboard opened');
+    expect(tester.getTopLeft(anchor).dy, closeTo(anchorTop, .01));
+    expect(
+      anchor.hitTestable(at: const Alignment(0, -.9)),
+      findsOneWidget,
+      reason: 'keyboard opened; the return-latest overlay may cover the middle of the row',
+    );
     tester.view.resetViewInsets();
     await tester.pumpAndSettle();
     expect(anchor.hitTestable(), findsOneWidget, reason: 'keyboard closed');
     tester.view.physicalSize = const Size(844, 390);
     await tester.pumpAndSettle();
-    expect(anchor.hitTestable(), findsOneWidget, reason: 'rotated landscape');
+    final landscapeViewport = tester.getRect(list);
+    expect(landscapeViewport.height, greaterThanOrEqualTo(70));
+    expect(tester.getRect(anchor).top, closeTo(landscapeViewport.top, .01));
+    expect(
+      anchor.hitTestable(at: const Alignment(0, -.9)),
+      findsOneWidget,
+      reason: 'the retained paragraph begins inside the landscape viewport',
+    );
     await tester.pumpWidget(const SizedBox.shrink());
     model.dispose();
     await tester.pump();

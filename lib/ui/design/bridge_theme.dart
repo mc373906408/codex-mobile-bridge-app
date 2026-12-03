@@ -334,7 +334,7 @@ class BridgeGlass extends StatelessWidget {
                     dark,
                     style,
                     framed,
-                    theme.colorScheme.surface,
+                    framed ? null : theme.colorScheme.surface.toARGB32(),
                   )),
                   viewType: 'dev.waken.bridge_mobile/liquid_glass',
                   creationParams: {

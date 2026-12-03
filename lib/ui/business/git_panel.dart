@@ -869,7 +869,9 @@ class _GitCommitDialogState extends State<_GitCommitDialog> {
         'version': widget.version,
         'limit': _gitPageSize,
       });
-      if (mounted) Navigator.pop(context);
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.pop(context);
+      }
     } catch (error) {
       if (mounted) setState(() => _error = error);
     } finally {
@@ -879,10 +881,10 @@ class _GitCommitDialogState extends State<_GitCommitDialog> {
 
   @override
   Widget build(BuildContext context) => PopScope(
-    canPop: !_submitting,
+    canPop: true,
     child: _GitDialog(
       title: '${words(context, '提交到', 'Commit to')} ${widget.data['branch']}',
-      closeEnabled: !_submitting,
+      closeEnabled: true,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 14,
@@ -1054,7 +1056,9 @@ class _GitWriteDialogState extends State<_GitWriteDialog> {
     setState(() => pending = true);
     try {
       await widget.apply(name.text.trim());
-      if (mounted) Navigator.pop(context);
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.pop(context);
+      }
     } catch (failure) {
       if (mounted) setState(() => error = failure);
     } finally {
@@ -1064,10 +1068,10 @@ class _GitWriteDialogState extends State<_GitWriteDialog> {
 
   @override
   Widget build(BuildContext context) => PopScope(
-    canPop: !pending,
+    canPop: true,
     child: _GitDialog(
       title: widget.title,
-      closeEnabled: !pending,
+      closeEnabled: true,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 14,

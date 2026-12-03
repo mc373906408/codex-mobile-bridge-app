@@ -12,6 +12,55 @@ import 'support/fake_repository.dart';
 import 'support/mobile_parity_fixture.dart';
 
 void main() {
+  testWidgets('back from a pending archive cannot be undone by its receipt', (
+    tester,
+  ) async {
+    final repository = _DelayedArchiveRepository();
+    final model = BridgeViewModel(repository);
+    try {
+      await model.initialize();
+      await model.selectComputer(computerA);
+      await model.openSession(sessionA);
+      model.editDraft('Keep this draft');
+      await tester.pumpWidget(
+        BridgeApp(repository: repository, viewModel: model),
+      );
+      await tester.pumpAndSettle();
+      Future<void> tap(Finder target) async {
+        await Scrollable.ensureVisible(tester.element(target), alignment: .5);
+        await tester.pumpAndSettle();
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      await tap(find.byKey(const Key('chat-session-menu')));
+      await tap(find.text('Stop and archive…'));
+      final confirm = find.widgetWithText(FilledButton, 'Confirm archive');
+      await Scrollable.ensureVisible(tester.element(confirm), alignment: .5);
+      await tester.pumpAndSettle();
+      await tester.tap(confirm);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(repository.submissions, 1);
+      await tester.binding.handlePopRoute();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Send management'), findsOneWidget);
+      repository.reply.complete(
+        BusinessReply(outcome: repository.accepted('archived'), data: '{}'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Send management'), findsOneWidget);
+      expect(model.selected, sessionA);
+      expect(model.draftText, 'Keep this draft');
+      expect(repository.submissions, 1);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Send management'), findsNothing);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      model.dispose();
+      await tester.pump();
+    }
+  });
   for (final width in [390.0, 1024.0]) {
     testWidgets('explicit menu close and copied details exit at width $width', (
       tester,
@@ -564,4 +613,23 @@ class _MenuRepository extends FakeRepository {
     outcome: OperationOutcome(id: id, kind: OutcomeKind.accepted, message: ''),
     data: '{}',
   );
+}
+
+class _DelayedArchiveRepository extends MobileParityRepository {
+  final reply = Completer<BusinessReply>();
+  int submissions = 0;
+
+  @override
+  Future<BusinessReply> sessionCommand(
+    SessionSnapshot snapshot,
+    String id,
+    SessionCommand command,
+    Map<String, dynamic> parameters,
+  ) {
+    if (command == SessionCommand.archive) {
+      submissions++;
+      return reply.future;
+    }
+    return super.sessionCommand(snapshot, id, command, parameters);
+  }
 }

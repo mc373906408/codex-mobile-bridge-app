@@ -51,12 +51,10 @@ class ChatPage extends StatefulWidget {
     required this.model,
     required this.strings,
     required this.showBack,
-    this.menu,
   });
   final BridgeViewModel model;
   final Strings strings;
   final bool showBack;
-  final Widget? menu;
   @override
   State<ChatPage> createState() => ChatPageState();
 }
@@ -240,18 +238,15 @@ class ChatPageState extends State<ChatPage> {
   Future<void> _selectParent() async {
     final scope = _workspaceScope;
     final model = widget.model;
-    if (scope == null || !scope.current || model.busy) return;
+    if (scope == null || !scope.current) {
+      await model.backToSessions();
+      return;
+    }
     _selectTool(null);
     if (model.selected == scope.session) return;
-    try {
-      await scope.verify();
-      if (!mounted || _workspaceScope != scope || model.busy) return;
-      _returningParent = scope.session;
-      await model.openSession(scope.session);
-      if (_returningParent == scope.session) _returningParent = null;
-    } catch (error) {
-      if (mounted) showFailure(context, error);
-    }
+    _returningParent = scope.session;
+    await model.openSession(scope.session, returning: true);
+    if (_returningParent == scope.session) _returningParent = null;
   }
 
   Future<void> _openSide(
@@ -487,11 +482,7 @@ class ChatPageState extends State<ChatPage> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              SizedBox(
-                width: 64,
-                height: 64,
-                child: BridgeMark(color: colors.outlineVariant),
-              ),
+              SizedBox(width: 64, height: 64, child: const BridgeMark()),
               const SizedBox(height: 24),
               Text(
                 s.t('Choose a conversation'),
@@ -549,13 +540,9 @@ class ChatPageState extends State<ChatPage> {
                       if (widget.showBack)
                         IconButton(
                           key: const Key('chat-back'),
-                          onPressed: model.busy
-                              ? null
-                              : () {
-                                  if (!backFromWorkspace()) {
-                                    model.backToSessions();
-                                  }
-                                },
+                          onPressed: () {
+                            if (!backFromWorkspace()) model.backToSessions();
+                          },
                           tooltip: chatVisible
                               ? s.t('Back to conversations')
                               : words(context, '返回聊天', 'Back to chat'),
@@ -671,15 +658,13 @@ class ChatPageState extends State<ChatPage> {
                   top: 4,
                   bottom: 4,
                   width: 44,
-                  child:
-                      widget.menu ??
-                      IconButton(
-                        tooltip: words(context, '聊天工具', 'Chat tools'),
-                        icon: const Icon(Icons.more_horiz),
-                        onPressed: current == null || model.busy
-                            ? null
-                            : () => sessionActions(context, model, session),
-                      ),
+                  child: IconButton(
+                    tooltip: words(context, '聊天工具', 'Chat tools'),
+                    icon: const Icon(Icons.more_horiz),
+                    onPressed: current == null || model.busy
+                        ? null
+                        : () => sessionActions(context, model, session),
+                  ),
                 ),
               const Positioned(
                 left: 0,
@@ -800,7 +785,6 @@ class ChatPageState extends State<ChatPage> {
       bottomNavigationBar: !chatVisible
           ? null
           : ViewportPanelAnchor(
-              kind: ViewportPanelObstacle.composer,
               child: SafeArea(
                 top: false,
                 minimum: EdgeInsets.fromLTRB(
@@ -1468,7 +1452,10 @@ class ChatPageState extends State<ChatPage> {
                                   : tool == WorkspaceTool.subagents
                                   ? _agentsPanel
                                   : null,
-                              active: tool == activeTool,
+                              active:
+                                  tool == activeTool &&
+                                  TickerMode.valuesOf(context).enabled &&
+                                  model.foreground,
                               onTerminalState: (value) {
                                 if (!mounted ||
                                     _workspaceScope != scope ||

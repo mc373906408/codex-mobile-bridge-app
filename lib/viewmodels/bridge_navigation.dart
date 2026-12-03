@@ -2,29 +2,13 @@ part of 'bridge_view_model.dart';
 
 extension BridgeNavigation on BridgeViewModel {
   Future<void> backToComputers() async {
-    if (_disposed || busy || !foreground || computer == null) return;
-    busy = true;
-    _returningHome = true;
-    fresh = false;
-    loading = false;
-    loadingHistory = false;
-    error = null;
-    ++_connectionGeneration;
-    ++_selectionGeneration;
-    ++_listGeneration;
-    _searchTimer?.cancel();
+    if (_disposed || computer == null) return;
+    final saving = flushDraft();
+    final watch = _takeWatch();
+    _clearConnectionState();
     _notify();
-    try {
-      await Future.wait([flushDraft(), _stopWatch()]);
-      if (_disposed || _draftFailed) return;
-      _clearConnectionState();
-    } catch (value) {
-      error = value;
-    } finally {
-      _returningHome = false;
-      busy = false;
-      _notify();
-    }
+    unawaited(saving);
+    unawaited(_stopWatch(watch).catchError((Object _) {}));
   }
 
   void _clearConnectionState() {
@@ -72,16 +56,10 @@ extension BridgeNavigation on BridgeViewModel {
   }
 
   Future<void> backToSessions() async {
-    if (busy) return;
-    final generation = ++_selectionGeneration;
+    if (_disposed) return;
+    ++_selectionGeneration;
+    final saving = flushDraft();
     final watch = _takeWatch();
-    await Future.wait([flushDraft(), _stopWatch(watch)]);
-    if (_disposed || generation != _selectionGeneration) return;
-    if (_draftFailed) {
-      fresh = false;
-      _notify();
-      return;
-    }
     _clearRecoveredReadError(_watchErrorRevision);
     _watchErrorRevision = null;
     _invalidateOlderRead();
@@ -92,10 +70,19 @@ extension BridgeNavigation on BridgeViewModel {
     snapshot = null;
     _chatPreview = null;
     fresh = false;
+    loadingHistory = false;
     _draftReady = false;
+    _draftAccount = '';
+    _draftRevision = 0;
+    _draftFailed = false;
+    draftText = '';
+    draftOptions = {};
+    attachments = [];
     messages = [];
     pending = [];
     _notify();
+    unawaited(saving);
+    unawaited(_stopWatch(watch).catchError((Object _) {}));
   }
 
   void _clearSnapshotNotice() {
@@ -146,6 +133,7 @@ extension BridgeNavigation on BridgeViewModel {
       return;
     }
     final target = computer, session = selected;
+    final selection = _selectionGeneration;
     // Refresh foreground controls even when no gateway needs reconnecting.
     _notify();
     if (target == null || _returningHome) return;
@@ -171,7 +159,12 @@ extension BridgeNavigation on BridgeViewModel {
           !foreground) {
         return;
       }
-      if (session != null && !busy) await openSession(session);
+      if (session != null &&
+          !busy &&
+          selection == _selectionGeneration &&
+          selected == session) {
+        await openSession(session);
+      }
       await _resolveNotification();
     } catch (value) {
       if (generation == _connectionGeneration) {

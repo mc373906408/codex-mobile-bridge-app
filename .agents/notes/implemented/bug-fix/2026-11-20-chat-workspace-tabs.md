@@ -8,6 +8,8 @@ Status: implemented
 
 ## Decision
 
+[按需变化订阅](../architecture/2026-11-29-event-driven-updates.md)把主导航和 App 前后台可见性传入工具与聊天订阅；隐藏只暂停读取，保留面板、草稿和远程任务。
+
 [Preview 4 手机交互对照](../feature/2026-11-25-bridge-mobile-interaction-parity.md)接管选择器样式、宿主目录、侧聊标签与终端首次打开语义。保留按需挂载和关标签不结束远端任务的决定。
 
 聊天栏的 `+` 只显示「新标签页」玻璃弹窗。五项的顺序、标题和描述来自网页 `Workbench.newTab()`。缺少能力的项仍显示原因；Codex 的侧聊和子智能体遵循会话控制权限，其他客户端以 `tasks` 能力提供后台任务。终端在网关明确禁用时不可选；打开终端标签不等同于确认启动。

@@ -75,7 +75,9 @@ class _SessionNotificationsState extends State<_SessionNotifications> {
     final body = {'requests': requests, 'completion': completion};
     try {
       final result = await scope.write(SessionCommand.notifications, body);
-      if (!mounted || !current) return;
+      if (!mounted || !current || ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
       scope.model.rememberNotificationSettings(scope.snapshot, {
         ...?value,
         ...body,
@@ -182,7 +184,9 @@ class _SessionNotificationsState extends State<_SessionNotifications> {
         if (!closing) {
           closing = true;
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) Navigator.pop(context);
+            if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+              Navigator.pop(context);
+            }
           });
         }
         return const SizedBox.shrink();

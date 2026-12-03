@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:bridge_mobile/app.dart';
 import 'package:bridge_mobile/data/bridge_repository.dart';
 import 'package:bridge_mobile/ui/business/appearance_settings.dart';
+import 'package:bridge_mobile/ui/navigation/app_navigation.dart';
 import 'package:bridge_mobile/viewmodels/bridge_view_model.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -222,22 +223,41 @@ void main() {
   );
 
   testWidgets(
-    'hidden client icons keep the picker and persist only for their computer',
+    'header switches the client without crowding the primary navigation',
     (tester) async {
       final repository = _Clients();
       final model = await _open(tester, repository);
-      final client = model.clients.firstWhere(
-        (client) => client.provider == Provider.claude,
+      expect(
+        tester.getRect(find.byKey(const Key('client-list-swipe'))).bottom,
+        closeTo(tester.getRect(find.byType(BridgeTabBar)).top, .01),
       );
-      final key = 'switch:${model.clientNavigationKey(client)}';
-      final context = tester.element(find.byType(BridgeApp));
-      // Use the navigator below MaterialApp to open the production settings.
+      for (final tab in ['computers', 'chats', 'settings']) {
+        expect(find.byKey(ValueKey('tab-$tab')).hitTestable(), findsOneWidget);
+      }
+      await tester.tap(find.byKey(const Key('provider-picker')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('provider-option-claude')));
+      await tester.pumpAndSettle();
+      expect(model.provider, Provider.claude);
+      expect(
+        repository.reads.where((value) => value == Provider.claude),
+        hasLength(1),
+      );
+      expect(
+        find.byKey(const ValueKey('tab-chats')).hitTestable(),
+        findsOneWidget,
+      );
+
       final navigatorContext = tester
           .state<NavigatorState>(find.byType(Navigator).first)
           .context;
       final dialog = openAppearanceSettings(navigatorContext, model);
       await tester.pumpAndSettle();
-      final checkbox = find.byKey(ValueKey('appearance-$key'));
+      expect(find.text('Hide icons'), findsNothing);
+      expect(find.text('Show icons'), findsNothing);
+      expect(find.text('Bottom app switcher'), findsNothing);
+      const key = 'swipe';
+      final checkbox = find.byKey(const ValueKey('appearance-swipe-clients'));
       await tester.ensureVisible(checkbox);
       await tester.tap(checkbox);
       await tester.pumpAndSettle();
@@ -245,29 +265,17 @@ void main() {
       await tester.binding.handlePopRoute();
       await dialog;
       await tester.pumpAndSettle();
-      expect(
-        find.byKey(ValueKey(('client-dock', client.provider, client.entry))),
-        findsNothing,
-      );
-      await tester.tap(find.byKey(const Key('provider-picker')));
-      await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey('provider-option-claude')),
-        findsOneWidget,
-      );
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
       await model.selectComputer(computerB);
       expect(model.clientNavigationPreference(key), isTrue);
       await model.selectComputer(computerA);
       expect(model.clientNavigationPreference(key), isFalse);
-      expect(context.mounted, isTrue);
       await _close(tester, model);
       final restored = BridgeViewModel(repository);
       await restored.initialize();
       await restored.selectComputer(computerA);
       expect(restored.clientNavigationPreference(key), isFalse);
       restored.dispose();
+      await tester.pump(const Duration(milliseconds: 1));
     },
   );
 }
