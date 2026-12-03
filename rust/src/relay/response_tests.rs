@@ -6,13 +6,17 @@ async fn channels() -> (Channel, Channel) {
     let address = listener.local_addr().unwrap();
     let accepted = tokio::spawn(async move {
         let (tcp, _) = listener.accept().await.unwrap();
-        tokio_tungstenite::accept_async(MaybeTlsStream::Plain(tcp))
+        tokio_tungstenite::accept_async(Box::new(tcp) as Box<dyn BusinessWire>)
             .await
             .unwrap()
     });
-    let (client, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
-        .await
-        .unwrap();
+    let stream = TcpStream::connect(address).await.unwrap();
+    let (client, _) = tokio_tungstenite::client_async(
+        format!("ws://{address}"),
+        Box::new(stream) as Box<dyn BusinessWire>,
+    )
+    .await
+    .unwrap();
     let server = accepted.await.unwrap();
     let desktop = [8; 32];
     let mobile = [9; 32];
@@ -48,22 +52,16 @@ async fn channels() -> (Channel, Channel) {
             cipher: ControlCipher::new(first).unwrap(),
             binding,
             channel,
-            direct: false,
-            p2p_available: false,
             runtime: None,
             links: None,
-            authority: None,
         },
         Channel {
             socket: server,
             cipher: ControlCipher::new(second).unwrap(),
             binding,
             channel,
-            direct: false,
-            p2p_available: false,
             runtime: None,
             links: None,
-            authority: None,
         },
     )
 }
@@ -232,7 +230,7 @@ async fn exchange_pairing_proof(authorization: Authorization<'_>, scan_verified:
     let tcp = tokio::net::TcpStream::connect(address).await.unwrap();
     let (socket, _) = tokio_tungstenite::client_async(
         format!("ws://{address}/v1/ws/mobile"),
-        MaybeTlsStream::Plain(tcp),
+        Box::new(tcp) as Box<dyn BusinessWire>,
     )
     .await
     .unwrap();

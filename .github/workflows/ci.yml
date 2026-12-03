@@ -126,7 +126,7 @@ jobs:
           workspaces: |
             rust
             rust_preview
-            third_party/bridge-p2p
+            third_party/bridge-vnt
       - name: Prepare P2P protobuf compiler
         run: python -c "import sys; sys.path.insert(0, 'scripts'); from build_commands import environment; import os; value=environment(); open(os.environ['GITHUB_ENV'], 'a').write('PROTOC=' + value.get('PROTOC', 'protoc') + '\n')"
       - uses: actions/cache@v4
@@ -146,7 +146,7 @@ jobs:
           python -m unittest discover -s scripts/tests -v
       - name: Rust core
         run: |
-          cargo test --manifest-path third_party/bridge-p2p/Cargo.toml --lib --locked
+          cargo test --manifest-path third_party/bridge-vnt/Cargo.toml --lib --locked
           cargo fmt --manifest-path rust/Cargo.toml -- --check
           cargo clippy --manifest-path rust/Cargo.toml --all-targets --locked -- -D warnings
           python scripts/test_rust.py
@@ -172,7 +172,7 @@ jobs:
           path: build/reports/native-ffi/
           if-no-files-found: warn
       - name: Package LGPL corresponding source
-        run: python scripts/package_p2p_source.py
+        run: python scripts/package_vnt_source.py
       - name: Isolated Android SDK and JDK
         run: python -u scripts/bootstrap_android.py --accept-licenses
       - name: SDK-free and opt-in Android push compilation
@@ -195,7 +195,7 @@ jobs:
             build/app/outputs/bundle/release/app-release.aab
             build/reports/android/*.json
             build/reports/build-snapshot.json
-            build/release-assets/bridge-p2p-corresponding-source.tar.gz
+            build/release-assets/bridge-vnt-source.tar.gz
       - uses: actions/upload-artifact@v4
         if: startsWith(github.ref, 'refs/tags/v') || inputs.publish == true
         with:
@@ -238,7 +238,7 @@ jobs:
           workspaces: |
             rust
             rust_preview
-            third_party/bridge-p2p
+            third_party/bridge-vnt
       - name: Verify reviewed dependency snapshot
         run: |
           flutter --no-version-check --suppress-analytics --version
@@ -252,7 +252,7 @@ jobs:
         run: |
           python -m unittest discover -s scripts/tests -v
           python scripts/check_ios_cloud.py
-          cargo test --manifest-path third_party/bridge-p2p/Cargo.toml --lib --locked
+          cargo test --manifest-path third_party/bridge-vnt/Cargo.toml --lib --locked
           python scripts/test_rust.py
           python scripts/test_native.py
       - uses: actions/upload-artifact@v4
@@ -269,11 +269,11 @@ jobs:
         if: matrix.flavor == 'ordinary'
         run: |
           python scripts/package_release.py ios
-          python scripts/package_p2p_source.py
+          python scripts/package_vnt_source.py
       - uses: actions/upload-artifact@v4
         if: matrix.flavor == 'ordinary'
         with:
-          name: ios-p2p-for-user-signing-${{ github.sha }}
+          name: ios-vnt-for-user-signing-${{ github.sha }}
           if-no-files-found: error
           path: build/release-assets/*
       - name: Package ordinary iOS app for user signing
@@ -300,7 +300,7 @@ jobs:
         if: matrix.flavor == 'cloud'
         run: |
           python scripts/package_release.py ios --flavor cloud
-          python scripts/package_p2p_source.py
+          python scripts/package_vnt_source.py
       - uses: actions/upload-artifact@v4
         if: matrix.flavor == 'cloud'
         with:

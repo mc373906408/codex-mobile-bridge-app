@@ -1,6 +1,6 @@
-mod p2p;
 mod session;
 mod tls;
+mod vnt;
 
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -132,7 +132,10 @@ async fn api(
     if !path.starts_with("/v1/") || path.contains(['?', '#', '\\']) || path.contains("..") {
         return Err(invalid());
     }
-    let mut request = api_client()?.request(method, format!("{origin}{path}"));
+    let client = api_client()?;
+    #[cfg(test)]
+    let client = vnt_fixture_test::fixture_http(origin).unwrap_or(client);
+    let mut request = client.request(method, format!("{origin}{path}"));
     if let Some(body) = body {
         request = request.json(&body);
     }
@@ -158,10 +161,7 @@ async fn api(
 
 pub(crate) async fn capabilities(origin: &str) -> Result<CloudCapabilities> {
     let v = api(origin, "/v1/capabilities", Method::GET, None, "").await?;
-    if !v["relay_protocols"]
-        .as_array()
-        .is_some_and(|a| a.contains(&json!(2)))
-    {
+    if v["transport"]["protocol"] != "vnt-v1" || v["transport"]["control"] != "bridge-control-v1" {
         return Err(BridgeError::Relay("protocol_upgrade_required".into()));
     }
     if v["control_noise"] != "Noise_KK_25519_ChaChaPoly_BLAKE2s"
@@ -727,31 +727,21 @@ pub(crate) fn prepare_discovery(
 }
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+trait BusinessWire: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> BusinessWire for T {}
+type BusinessSocket = WebSocketStream<Box<dyn BusinessWire>>;
+
 struct Channel {
-    socket: Socket,
+    socket: BusinessSocket,
     cipher: ControlCipher,
     binding: Uuid,
     channel: Uuid,
-    direct: bool,
-    p2p_available: bool,
-    runtime: Option<bridge_p2p::Runtime>,
-    links: Option<Arc<p2p::Links>>,
-    authority: Option<Arc<RwLock<BindingSecrets>>>,
+    runtime: Option<bridge_vnt::Runtime>,
+    links: Option<Arc<vnt::Links>>,
 }
 impl Channel {
     async fn send_data(&mut self, data: &[u8]) -> Result<()> {
         let payload = checked(self.cipher.encrypt(data))?;
-        if let Some(links) = &self.links {
-            let counter = if self.direct {
-                &links.p2p_tx
-            } else {
-                &links.relay_tx
-            };
-            counter.fetch_add(
-                (payload.len() + 34) as u64,
-                std::sync::atomic::Ordering::Relaxed,
-            );
-        }
         send_frame(
             &mut self.socket,
             &Frame {
@@ -784,7 +774,7 @@ impl Channel {
     }
 }
 
-async fn send_frame(socket: &mut Socket, frame: &Frame) -> Result<()> {
+async fn send_frame(socket: &mut BusinessSocket, frame: &Frame) -> Result<()> {
     let raw = checked(frame.encode())?;
     tokio::time::timeout(
         Duration::from_secs(5),
@@ -794,7 +784,7 @@ async fn send_frame(socket: &mut Socket, frame: &Frame) -> Result<()> {
     .map_err(|_| BridgeError::Network)?
     .map_err(|_| BridgeError::Network)
 }
-async fn read_frame(socket: &mut Socket, timeout: u64) -> Result<Frame> {
+async fn read_frame(socket: &mut BusinessSocket, timeout: u64) -> Result<Frame> {
     tokio::time::timeout(Duration::from_secs(timeout), async {
         loop {
             match socket.next().await {
@@ -820,7 +810,7 @@ pub(crate) struct Relay {
     connect_cancel: RwLock<CancellationToken>,
     observer_cancel: RwLock<CancellationToken>,
     generation: std::sync::atomic::AtomicU64,
-    links: Arc<p2p::Links>,
+    links: Arc<vnt::Links>,
 }
 #[derive(Default)]
 struct SessionCache {
@@ -885,7 +875,7 @@ impl Relay {
             connect_cancel: RwLock::new(CancellationToken::new()),
             observer_cancel: RwLock::new(CancellationToken::new()),
             generation: std::sync::atomic::AtomicU64::new(0),
-            links: Arc::new(p2p::Links::default()),
+            links: Arc::new(vnt::Links::default()),
         })
     }
     pub(crate) fn export(&self) -> Result<String> {
@@ -999,32 +989,68 @@ impl Relay {
 
     async fn connect(&self, authorization: Authorization<'_>) -> Result<Option<Channel>> {
         let s = self.secret.read().unwrap().clone();
-        let url = websocket_url(&s.connection.origin)?;
-        let mut request = url.into_client_request().map_err(|_| invalid())?;
-        let headers = request.headers_mut();
-        headers.insert(
-            "Authorization",
-            format!("Bearer {}", s.device_token)
-                .parse()
-                .map_err(|_| invalid())?,
-        );
-        headers.insert(
-            "X-Bridge-Binding",
-            s.connection.binding_id.parse().map_err(|_| invalid())?,
-        );
-        headers.insert("Sec-WebSocket-Protocol", "bridge-relay-v2".parse().unwrap());
-        headers.insert("X-Bridge-Control", "access-v1".parse().unwrap());
-        let config = socket_config();
-        let (socket, response) = tls::connect(request, config).await?;
+        let value = api(
+            &s.connection.origin,
+            &format!("/v1/transport/mobile/{}", s.connection.binding_id),
+            Method::POST,
+            Some(json!({})),
+            &s.device_token,
+        )
+        .await?;
+        if value["protocol"] != "vnt-v1"
+            || value["origin"] != s.connection.origin
+            || value["account_id"] != s.connection.account_id
+            || value["device_id"] != s.installation_id
+            || value["binding"]["id"] != s.connection.binding_id
+        {
+            return Err(invalid());
+        }
+        let settings: bridge_vnt::Settings = serde_json::from_value(value["settings"].clone())?;
+        if settings.role != "mobile"
+            || settings.scope_id != s.connection.binding_id
+            || settings.service != bridge_vnt::MOBILE_SERVICE
+            || settings.credential != s.device_token
+            || settings.server
+                != s.connection.origin.replacen("https://", "wss://", 1) + "/v1/transport/connect"
+        {
+            return Err(invalid());
+        }
+        #[cfg(not(test))]
+        let runtime = bridge_vnt::Runtime::start(settings);
+        #[cfg(test)]
+        let runtime = vnt_fixture_test::fixture_runtime(settings);
+        let runtime = runtime
+            .await
+            .map_err(|_| BridgeError::Network)?;
+        let mut request = "ws://bridge-vnt/bridge-vnt"
+            .into_client_request()
+            .map_err(|_| invalid())?;
+        request
+            .headers_mut()
+            .insert("Sec-WebSocket-Protocol", "bridge-noise-v1".parse().unwrap());
+        let stream: Box<dyn BusinessWire> =
+            Box::new(runtime.open().await.map_err(|_| BridgeError::Network)?);
+        let (socket, response) = tokio::time::timeout(
+            Duration::from_secs(20),
+            tokio_tungstenite::client_async_with_config(request, stream, Some(socket_config())),
+        )
+        .await
+        .map_err(|_| BridgeError::Network)?
+        .map_err(|_| BridgeError::Network)?;
         if response
             .headers()
             .get("Sec-WebSocket-Protocol")
             .and_then(|v| v.to_str().ok())
-            != Some("bridge-relay-v2")
+            != Some("bridge-noise-v1")
         {
             return Err(invalid());
         }
-        authenticate_channel(&s, socket, authorization, Some(&self.secret)).await
+        let mut result =
+            authenticate_channel(&s, socket, authorization, Some(&self.secret)).await?;
+        if let Some(channel) = &mut result {
+            channel.runtime = Some(runtime)
+        }
+        Ok(result)
     }
 }
 
@@ -1073,7 +1099,7 @@ fn scan_token<'a>(secret: &BindingSecrets, payload: &'a str) -> Result<&'a str> 
 
 async fn authenticate_channel(
     s: &BindingSecrets,
-    mut socket: Socket,
+    mut socket: BusinessSocket,
     authorization: Authorization<'_>,
     save: Option<&RwLock<BindingSecrets>>,
 ) -> Result<Option<Channel>> {
@@ -1123,11 +1149,8 @@ async fn authenticate_channel(
         cipher: checked(ControlCipher::new(handshake))?,
         binding: open.binding,
         channel: open.channel,
-        direct: false,
-        p2p_available: false,
         runtime: None,
         links: None,
-        authority: None,
     };
     if channel
         .control(15)
@@ -1197,7 +1220,6 @@ async fn authenticate_channel(
     }
     let authorized: Value = serde_json::from_slice(&authorized_data[1..])
         .map_err(|_| pairing_error("desktop gateway authorization response was invalid"))?;
-    channel.p2p_available = authorized["p2p"] == true;
     let preview = authorized["desktop_preview_public_key"]
         .as_str()
         .ok_or_else(|| pairing_error("desktop preview key"))?;
@@ -1231,6 +1253,9 @@ async fn authenticate_channel(
                 .ok_or_else(|| pairing_error("binding credentials unavailable"))?
                 .write()
                 .unwrap();
+            if saved.device_token != s.device_token || saved.connection != s.connection {
+                return Err(BridgeError::Cancelled);
+            }
             saved.desktop_preview_public = preview.into();
             saved.pairing_code = code;
         }
@@ -1244,6 +1269,9 @@ async fn authenticate_channel(
         .ok_or_else(|| pairing_error("binding credentials unavailable"))?
         .write()
         .unwrap();
+    if saved.device_token != s.device_token || saved.connection != s.connection {
+        return Err(BridgeError::Cancelled);
+    }
     saved.desktop_preview_public = preview.into();
     saved.pairing_code = code;
     Ok(Some(channel))
@@ -1315,9 +1343,6 @@ impl Relay {
         }
     }
     async fn session(&self) -> Result<Arc<session::Session>> {
-        if let Some(direct) = self.links.direct() {
-            return Ok(direct);
-        }
         let cancelled = self.connect_cancel.read().unwrap().clone();
         // All callers share one handshake/backoff; business requests are never replayed.
         let mut cache = tokio::select! { _ = cancelled.cancelled() => return Err(BridgeError::Cancelled), value=self.session.lock()=>value };
@@ -1340,18 +1365,15 @@ impl Relay {
                 self.generation
                     .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                 channel.links = Some(self.links.clone());
-                channel.authority = Some(self.secret.clone());
-                let available = channel.p2p_available;
+                let runtime = channel.runtime.as_ref().ok_or_else(invalid)?.clone();
                 let active = session::Session::start(channel, self.status.clone());
-                self.links.register(&active, false);
-                if available && let Some(offer) = active.take_offer() {
-                    p2p::upgrade(
-                        self.links.clone(),
-                        self.secret.read().unwrap().clone(),
-                        offer,
-                        self.status.clone(),
-                    );
-                }
+                self.links.register(&active, runtime.clone());
+                vnt::watch(
+                    self.links.clone(),
+                    self.secret.clone(),
+                    runtime,
+                    self.status.clone(),
+                );
                 cache.active = Some(active.clone());
                 cache.failures = 0;
                 cache.next = None;
@@ -1594,7 +1616,7 @@ impl Drop for Relay {
 mod response_tests;
 
 #[cfg(test)]
-mod p2p_fixture_test;
+mod vnt_fixture_test;
 
 fn credit(value: &Value) -> Result<usize> {
     if value["kind"] != "credit" {
@@ -1771,7 +1793,7 @@ mod tests {
         account.origin = server.uri();
         let raw = serde_json::to_string(&account).unwrap();
         let caps = json!({"control_noise":"Noise_KK_25519_ChaChaPoly_BLAKE2s", "preview_noise":"Noise_K_25519_ChaChaPoly_BLAKE2s",
-            "relay_protocols":[2],"device_discovery":"account_directory_v2","pairing_method":"desktop_qr_v1"});
+            "transport":{"protocol":"vnt-v1","control":"bridge-control-v1"},"device_discovery":"account_directory_v2","pairing_method":"desktop_qr_v1"});
         let record = json!({"id":Uuid::new_v4(),"gateway_id":Uuid::new_v4(),"installation_id":account.installation_id,
             "mobile_public_key":b64(&cloud_crypto::public_key(&cloud_crypto::key(&account.control_private).unwrap()).unwrap()),
             "gateway_public_key":b64(&cloud_crypto::public_key(&[8;32]).unwrap()),"gateway_name":"Offline desktop",
@@ -1904,7 +1926,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "control_noise":"Noise_KK_25519_ChaChaPoly_BLAKE2s",
                 "preview_noise":"Noise_K_25519_ChaChaPoly_BLAKE2s",
-                "relay_protocols":[2],"mode":"selfhost","login":"username"
+                "transport":{"protocol":"vnt-v1","control":"bridge-control-v1"},"mode":"selfhost","login":"username"
             })))
             .mount(&server)
             .await;

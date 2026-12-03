@@ -89,7 +89,7 @@ flutter:
     - NOTICE
     - assets/fonts/ibmplexsans-OFL.txt
     - assets/fonts/ibmplexmono-OFL.txt
-    - third_party/bridge-p2p/licenses/
+    - third_party/bridge-vnt/vendor/vnt-core/LICENSE
   fonts:
     - family: PlexSans
       fonts:

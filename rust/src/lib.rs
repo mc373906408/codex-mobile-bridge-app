@@ -13,7 +13,7 @@ mod security;
 mod transport;
 
 pub(crate) fn crypto_provider() {
-    // EasyTier enables ring while Bridge uses aws-lc; select explicitly before TLS.
+    // VNT enables ring while Bridge uses aws-lc; select explicitly before TLS.
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();

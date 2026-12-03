@@ -21,12 +21,6 @@ struct Registration {
     event: bool,
 }
 
-struct PathControl {
-    offer: tokio::sync::oneshot::Sender<Value>,
-    status: tokio::sync::watch::Sender<String>,
-    migrations: mpsc::Receiver<()>,
-}
-
 pub(super) struct Session {
     register: mpsc::Sender<Registration>,
     slots: Arc<Semaphore>,
@@ -36,8 +30,6 @@ pub(super) struct Session {
     large: Arc<Semaphore>,
     pub quiesce: CancellationToken,
     writes: Arc<AtomicUsize>,
-    offer: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<Value>>>,
-    migrate: mpsc::Sender<()>,
 }
 
 pub(super) struct Substream {
@@ -128,8 +120,6 @@ impl Substream {
 
 impl Session {
     pub fn start(channel: Channel, status: tokio::sync::watch::Sender<String>) -> Arc<Self> {
-        let (offer_tx, offer_rx) = tokio::sync::oneshot::channel();
-        let (migrate, migrations) = mpsc::channel(1);
         let (tx, rx) = mpsc::channel(8);
         let (cancel, cancelled) = mpsc::channel(16);
         let quiesce = CancellationToken::new();
@@ -143,27 +133,16 @@ impl Session {
             large: Arc::new(Semaphore::new(1)),
             quiesce: quiesce.clone(),
             writes: writes.clone(),
-            offer: std::sync::Mutex::new(Some(offer_rx)),
-            migrate,
         });
         let closed = session.closed.clone();
         tokio::spawn(async move {
             let id = channel.channel;
             let links = channel.links.clone();
-            let result = run(
-                channel,
-                rx,
-                cancelled,
-                closed.clone(),
-                quiesce,
-                writes,
-                PathControl {
-                    offer: offer_tx,
-                    status: status.clone(),
-                    migrations,
-                },
-            )
-            .await;
+            let runtime = channel.runtime.clone();
+            let result = run(channel, rx, cancelled, closed.clone(), quiesce, writes).await;
+            if let Some(runtime) = runtime {
+                runtime.close();
+            }
             // Only public categories; never error bodies, tokens or plaintext.
             let reason = if result.is_ok() {
                 "paused"
@@ -178,22 +157,20 @@ impl Session {
             }
             eprintln!("relay_session_end channel={id} reason={reason}");
             closed.cancel();
-            status.send_replace(
-                if links.is_some_and(|links| links.connected()) {
+            status.send_if_modified(|current| {
+                if matches!(current.as_str(), "access_denied" | "paused") {
+                    return false;
+                }
+                *current = if links.is_some_and(|links| links.connected()) {
                     "connected"
                 } else {
                     reason
                 }
-                .into(),
-            );
+                .into();
+                true
+            });
         });
         session
-    }
-    pub fn take_offer(&self) -> Option<tokio::sync::oneshot::Receiver<Value>> {
-        self.offer.lock().unwrap().take()
-    }
-    pub fn migrate_events(&self) {
-        let _ = self.migrate.try_send(());
     }
     #[cfg(test)]
     pub async fn open(&self, write: bool) -> Result<Substream> {
@@ -251,19 +228,7 @@ async fn run(
     closed: CancellationToken,
     quiesce: CancellationToken,
     writes: Arc<AtomicUsize>,
-    control: PathControl,
 ) -> Result<()> {
-    let PathControl {
-        offer,
-        status,
-        mut migrations,
-    } = control;
-    let mut offer_tx = Some(offer);
-    if channel.p2p_available {
-        channel
-            .send(json!({"kind":"p2p_prepare","stream_id":0}))
-            .await?;
-    }
     let mut inputs = HashMap::<u64, mpsc::Sender<Vec<u8>>>::new();
     let mut outputs = SelectAll::<Outgoing>::new();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -276,12 +241,6 @@ async fn run(
     let mut draining: Option<Instant> = None;
     loop {
         tokio::select! {
-            Some(()) = migrations.recv() => {
-                for id in event_ids.drain() {
-                    inputs.remove(&id);
-                    channel.send(json!({"kind":"cancel","stream_id":id})).await?;
-                }
-            }
             _ = closed.cancelled() => { let _ = channel.socket.close(None).await; return Ok(()); }
             _ = quiesce.cancelled(), if draining.is_none() => {
                 draining = Some(Instant::now());
@@ -311,12 +270,6 @@ async fn run(
             }
             frame = channel.socket.next() => {
                 let raw = match frame {
-                    Some(Ok(Message::Text(text))) if !channel.direct => {
-                        if let (Some(links), Some(authority)) = (&channel.links, &channel.authority) {
-                            p2p::check_signal(links.clone(), authority.clone(), serde_json::from_str(&text)?, status.clone());
-                        }
-                        continue;
-                    }
                     Some(Ok(Message::Binary(raw))) => raw,
                     Some(Ok(Message::Ping(raw))) => {
                         channel.socket.send(Message::Pong(raw)).await.map_err(|_| BridgeError::Network)?;
@@ -326,10 +279,6 @@ async fn run(
                     _ => return Err(BridgeError::Network),
                 };
                 let frame = checked(Frame::decode(&raw))?;
-                if let Some(links) = &channel.links {
-                    let counter = if channel.direct { &links.p2p_rx } else { &links.relay_rx };
-                    counter.fetch_add(raw.len() as u64, Ordering::Relaxed);
-                }
                 if frame.binding != channel.binding || frame.channel != channel.channel || frame.kind != 2 { return Err(invalid()); }
                 let data = checked(channel.cipher.decrypt(&frame.payload))?;
                 last = Instant::now();
@@ -338,10 +287,6 @@ async fn run(
                     let id = value.get("stream_id").and_then(Value::as_u64).ok_or_else(invalid)?;
                     value.as_object_mut().ok_or_else(invalid)?.remove("stream_id");
                     if id == 0 {
-                        if matches!(value["kind"].as_str(), Some("p2p_offer" | "p2p_unavailable")) {
-                            if let Some(sender) = offer_tx.take() { let _ = sender.send(value); }
-                            continue;
-                        }
                         if value["kind"] != "pong" || !ping.as_ref().is_some_and(|(id,_)| value["id"] == *id) { return Err(invalid()); }
                         ping = None;
                         continue;

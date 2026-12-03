@@ -25,6 +25,10 @@ pub(super) async fn connect(
     request: Request,
     config: WebSocketConfig,
 ) -> Result<(Socket, Response)> {
+    #[cfg(test)]
+    if let Some(connector) = super::vnt_fixture_test::fixture_tls(request.uri()) {
+        return connect_with_connector(request, config, connector).await;
+    }
     connect_with_connector(request, config, platform_connector()?).await
 }
 
