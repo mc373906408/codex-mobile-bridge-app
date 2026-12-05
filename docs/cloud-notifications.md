@@ -131,6 +131,13 @@ retained for deduplication and reconciliation; withdrawal does not delete the
 The default-on account behavior and its verification are recorded in
 [cloud notifications on login](../.agents/notes/implemented/bug-fix/2026-11-05-cloud-notifications-on-login.md).
 
+For approved cloud computers, the foreground alert feed subscribes to changes
+over HTTPS/SSE and then fetches an encrypted inbox snapshot over HTTPS. Neither
+operation opens a VNT session. Chat and files still use VNT. Authorized sessions
+on VNTS can reattempt a direct route in place, with a per-binding backoff that
+grows to one hour between attempts. See the [VNT probe policy](../.agents/notes/implemented/architecture/2026-12-05-vnt-probe-backoff.md).
+See [cloud notification transport](../.agents/notes/implemented/architecture/2026-12-05-cloud-notifications-and-vnt-probe-budget.md).
+
 While the selected cloud account remains enabled, the controller attempts to
 disable its server endpoint through authenticated requests, with at most six
 attempts per native-state revision. The work list retains disabled desktop

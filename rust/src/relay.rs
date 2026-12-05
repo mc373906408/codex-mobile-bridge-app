@@ -961,8 +961,11 @@ impl Relay {
         }
         let proof_ready = !s.pairing_code.is_empty() && !s.desktop_preview_public.is_empty();
         match pairing_recovery(&status, value["gateway_online"] == true, proof_ready) {
-            PairingRecovery::AuthorizeExistingBinding => {
+            PairingRecovery::AuthorizeExistingBinding if !proof_ready => {
                 self.session().await?;
+            }
+            PairingRecovery::AuthorizeExistingBinding => {
+                self.saved_safety_code()?;
             }
             PairingRecovery::RequestDesktopApproval => {
                 let _ = self.connect(Authorization::Pair(None)).await?;
@@ -1016,10 +1019,23 @@ impl Relay {
             return Err(invalid());
         }
         #[cfg(not(test))]
-        let runtime = bridge_vnt::Runtime::start(settings);
+        let runtime = if value["probe_policy"] == bridge_vnt::PROBE_POLICY
+            && value["binding"]["status"] == "active"
+            && matches!(authorization, Authorization::Existing)
+            && !s.pairing_code.is_empty()
+            && !s.desktop_preview_public.is_empty()
+        {
+            bridge_vnt::Runtime::start_with_probe(
+                settings,
+                bridge_vnt::ProbeRole::Initiator(api_client()?),
+            )
+            .await
+        } else {
+            bridge_vnt::Runtime::start(settings).await
+        };
         #[cfg(test)]
-        let runtime = vnt_fixture_test::fixture_runtime(settings);
-        let runtime = runtime.await.map_err(|_| BridgeError::Network)?;
+        let runtime = vnt_fixture_test::fixture_runtime(settings).await;
+        let runtime = runtime.map_err(|_| BridgeError::Network)?;
         let mut request = "ws://bridge-vnt/bridge-vnt"
             .into_client_request()
             .map_err(|_| invalid())?;
@@ -1050,6 +1066,70 @@ impl Relay {
         }
         Ok(result)
     }
+
+    pub(crate) async fn notification_snapshot(&self) -> Result<Value> {
+        if self.saved_safety_code()?.is_empty() {
+            return Err(BridgeError::Unauthenticated);
+        }
+        let secret = self.secret.read().unwrap().clone();
+        let cancel = self.connect_cancel.read().unwrap().clone();
+        let private = zeroize::Zeroizing::new(checked(cloud_crypto::key(&secret.control_private))?);
+        let remote = checked(cloud_crypto::key(&secret.connection.desktop_public_key))?;
+        let request = bridge_vnt::notice::Request {
+            origin: &secret.connection.origin,
+            binding: id(&secret.connection.binding_id)?,
+            id: Uuid::new_v4(),
+            private: &private,
+            remote: &remote,
+        };
+        let client = notification_client(&secret.connection.origin)?;
+        let value = tokio::select! {
+            _ = cancel.cancelled() => return Err(BridgeError::Cancelled),
+            result = request.fetch(&client, &secret.device_token, None) => result.map_err(notice_error)?,
+        };
+        if cancel.is_cancelled() || self.secret.read().unwrap().device_token != secret.device_token
+        {
+            return Err(BridgeError::Cancelled);
+        }
+        Ok(value)
+    }
+
+    pub(crate) async fn notification_events(&self) -> Result<reqwest::Response> {
+        if self.saved_safety_code()?.is_empty() {
+            return Err(BridgeError::Unauthenticated);
+        }
+        let secret = self.secret.read().unwrap().clone();
+        let client = notification_client(&secret.connection.origin)?;
+        bridge_vnt::notice::events(
+            &client,
+            &secret.connection.origin,
+            id(&secret.connection.binding_id)?,
+            &secret.device_token,
+        )
+        .await
+        .map_err(notice_error)
+    }
+}
+
+fn notification_client(_origin: &str) -> Result<Client> {
+    let client = api_client()?;
+    #[cfg(test)]
+    let client = vnt_fixture_test::fixture_http(_origin).unwrap_or(client);
+    Ok(client)
+}
+
+fn notice_error(error: anyhow::Error) -> BridgeError {
+    if let Ok(error) = error.downcast::<reqwest::Error>() {
+        if let Some(status) = error.status() {
+            return BridgeError::Http {
+                status: status.as_u16(),
+                code: "notification_unavailable".into(),
+                message: "Cloud notifications are unavailable".into(),
+            };
+        }
+        return error.into();
+    }
+    BridgeError::Protocol("Invalid cloud notification response".into())
 }
 
 fn socket_config() -> WebSocketConfig {

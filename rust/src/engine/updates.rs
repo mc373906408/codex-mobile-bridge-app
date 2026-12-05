@@ -4,15 +4,18 @@ pub(super) struct Updates {
     response: reqwest::Response,
     buffer: Vec<u8>,
     epoch: u64,
+    cloud_notice: bool,
 }
 
 impl Updates {
     pub(super) async fn next(&mut self, transport: &Transport) -> Result<()> {
         loop {
-            if self.epoch != transport.authentication_epoch() || !transport.status().authenticated {
+            if self.epoch != transport.authentication_epoch()
+                || !self.cloud_notice && !transport.status().authenticated
+            {
                 return Err(BridgeError::Cancelled);
             }
-            if take_changed(&mut self.buffer)? {
+            if take_changed(&mut self.buffer, self.cloud_notice)? {
                 return Ok(());
             }
             let chunk = tokio::time::timeout(Duration::from_secs(45), self.response.chunk())
@@ -27,7 +30,7 @@ impl Updates {
     }
 }
 
-fn take_changed(buffer: &mut Vec<u8>) -> Result<bool> {
+fn take_changed(buffer: &mut Vec<u8>, cloud_notice: bool) -> Result<bool> {
     let mut changed = false;
     while let Some(end) = buffer.iter().position(|c| *c == b'\n') {
         let line: Vec<_> = buffer.drain(..=end).collect();
@@ -39,6 +42,10 @@ fn take_changed(buffer: &mut Vec<u8>) -> Result<bool> {
         {
             b"" => {}
             line if line.starts_with(b":") => {}
+            b"data: changed" if cloud_notice => changed = true,
+            _ if cloud_notice => {
+                return Err(BridgeError::Protocol("Invalid notification event".into()));
+            }
             line if line.starts_with(b"data: ") => {
                 let value: Value = serde_json::from_slice(&line[6..])?;
                 if value["unavailable"] == json!([0]) {
@@ -75,6 +82,17 @@ impl Engine {
         ) {
             return Err(BridgeError::Invalid("Invalid subscription".into()));
         }
+        if value == json!({"kind":"notifications"})
+            && let Ok(relay) = self.transport.relay()
+        {
+            let epoch = self.transport.authentication_epoch();
+            return Ok(Updates {
+                response: relay.notification_events().await?,
+                buffer: Vec::new(),
+                epoch,
+                cloud_notice: true,
+            });
+        }
         if !self.transport.authenticate_if_needed().await?.authenticated {
             return Err(BridgeError::Unauthenticated);
         }
@@ -109,6 +127,7 @@ impl Engine {
             response,
             buffer: Vec::new(),
             epoch,
+            cloud_notice: false,
         })
     }
 
@@ -140,13 +159,13 @@ mod tests {
     #[test]
     fn chunks_heartbeats_and_bursts_do_not_create_extra_reads() {
         let mut data = b": heartbeat\n\ndata: {\"chan".to_vec();
-        assert!(!take_changed(&mut data).unwrap());
+        assert!(!take_changed(&mut data, false).unwrap());
         data.extend_from_slice(
             b"ged\":[0],\"unavailable\":[]}\r\n\ndata: {\"changed\":[0],\"unavailable\":[]}\n\n",
         );
-        assert!(take_changed(&mut data).unwrap());
-        assert!(!take_changed(&mut data).unwrap());
+        assert!(take_changed(&mut data, false).unwrap());
+        assert!(!take_changed(&mut data, false).unwrap());
         assert!(data.is_empty());
-        assert!(take_changed(&mut b"data: control\n".to_vec()).is_err());
+        assert!(take_changed(&mut b"data: control\n".to_vec(), false).is_err());
     }
 }

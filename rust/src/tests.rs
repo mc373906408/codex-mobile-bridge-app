@@ -1192,7 +1192,8 @@ async fn stale_unauthorized_read_does_not_revoke_a_newer_login() {
 async fn untrusted_tls_certificate_is_rejected_before_http() {
     crate::crypto_provider();
     use tokio_rustls::{TlsAcceptor, rustls};
-    let certificate = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    // Use the fixture's address as the SAN so the test isolates trust from name resolution.
+    let certificate = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
     let key = rustls::pki_types::PrivatePkcs8KeyDer::from(certificate.signing_key.serialize_der());
     let config = rustls::ServerConfig::builder()
         .with_no_client_auth()
@@ -1207,7 +1208,7 @@ async fn untrusted_tls_certificate_is_rejected_before_http() {
             .await
             .is_err()
     });
-    let transport = Transport::new(&format!("https://localhost:{port}"), "Android", None).unwrap();
+    let transport = Transport::new(&format!("https://127.0.0.1:{port}"), "Android", None).unwrap();
     assert!(transport.authenticate().await.is_err());
     assert!(
         tokio::time::timeout(Duration::from_secs(5), server)

@@ -32,29 +32,36 @@ impl Engine {
     }
 
     async fn read_notification_feed(&self) -> Result<NotificationFeed> {
-        let status = self.transport.authenticate_if_needed().await?;
-        if !status.authenticated {
-            return Err(BridgeError::Unauthenticated);
-        }
-        if !status.notifications {
-            return Ok(NotificationFeed {
-                batch: NotificationBatch {
-                    enabled: false,
-                    scope: String::new(),
-                    events: vec![],
-                },
-                inbox: vec![],
-            });
-        }
-        let epoch = self.transport.authentication_epoch();
-        let identity = self.transport.identity();
-        let value = self
-            .transport
-            .get("/api/mobile/events", &[("after", "0".into())])
-            .await?;
-        if epoch != self.transport.authentication_epoch() || !self.transport.status().authenticated
-        {
-            return Err(BridgeError::Cancelled);
+        let (value, identity) = if let Ok(relay) = self.transport.relay() {
+            let epoch = self.transport.authentication_epoch();
+            let value = relay.notification_snapshot().await?;
+            if epoch != self.transport.authentication_epoch() {
+                return Err(BridgeError::Cancelled);
+            }
+            (value, self.computer.id.clone())
+        } else {
+            let status = self.transport.authenticate_if_needed().await?;
+            if !status.authenticated {
+                return Err(BridgeError::Unauthenticated);
+            }
+            if !status.notifications {
+                return Ok(disabled_feed());
+            }
+            let epoch = self.transport.authentication_epoch();
+            let identity = self.transport.identity();
+            let value = self
+                .transport
+                .get("/api/mobile/events", &[("after", "0".into())])
+                .await?;
+            if epoch != self.transport.authentication_epoch()
+                || !self.transport.status().authenticated
+            {
+                return Err(BridgeError::Cancelled);
+            }
+            (value, identity)
+        };
+        if value["enabled"] == false {
+            return Ok(disabled_feed());
         }
         let stream = value["streamId"]
             .as_str()
@@ -94,6 +101,17 @@ impl Engine {
             batch.events.push(event);
         }
         Ok(NotificationFeed { batch, inbox })
+    }
+}
+
+fn disabled_feed() -> NotificationFeed {
+    NotificationFeed {
+        batch: NotificationBatch {
+            enabled: false,
+            scope: String::new(),
+            events: vec![],
+        },
+        inbox: vec![],
     }
 }
 

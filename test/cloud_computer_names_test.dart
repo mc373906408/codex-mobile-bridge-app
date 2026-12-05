@@ -63,7 +63,7 @@ void main() {
     bridge.dispose();
   });
 
-  test('two legacy Desktop cards use their own authenticated system names and survive restart', () async {
+  test('directory does not dial legacy Desktop cards; explicit connections cache their names', () async {
     repository.api.onDevices = (_, _) async => [
       device('mac'),
       device('windows'),
@@ -74,12 +74,17 @@ void main() {
     await settleNames();
     final computers = [...bridge.computers];
     expect(computers.map((c) => c.name), ['Desktop', 'Desktop']);
+    expect(computers.map(bridge.computerName), ['Desktop', 'Desktop']);
+    expect(repository.connects, 0);
+    expect(bridge.computer, isNull);
+    for (final computer in computers) {
+      await bridge.selectComputer(computer);
+    }
     expect(computers.map(bridge.computerName), [
       'Studio-Mac.local',
       'OFFICE-PC',
     ]);
     expect(repository.connects, 2);
-    expect(bridge.computer, isNull);
     expect(repository.sends + repository.creates + repository.stops, 0);
     await cloud.syncDevices();
     await settleNames();
@@ -117,7 +122,7 @@ void main() {
     await cloud.syncDevices();
     expect(bridge.computerName(original), 'My office');
     expect(original.name, 'Desktop');
-    expect(repository.connects, 1);
+    expect(repository.connects, 0);
   });
 
   test(
@@ -134,65 +139,36 @@ void main() {
     },
   );
 
-  test(
-    'a failed optional lookup keeps directory access and draft intact',
-    () async {
-      repository.api.onDevices = (_, _) async => [device('mac')];
-      repository.onConnect = (_) async => throw StateError('Network error');
-      bridge.draftText = 'Keep this draft';
-      await cloud.initialize();
-      await settleNames();
-      expect(cloud.discoveryError, isNull);
-      expect(cloud.canConnect(bridge.computers.single), isTrue);
-      expect(bridge.computerName(bridge.computers.single), 'Desktop');
-      expect(bridge.draftText, 'Keep this draft');
-    },
-  );
+  test('passive discovery with a default name keeps directory access and draft intact', () async {
+    repository.api.onDevices = (_, _) async => [device('mac')];
+    repository.onConnect = (_) async => throw StateError('Network error');
+    bridge.draftText = 'Keep this draft';
+    await cloud.initialize();
+    await settleNames();
+    expect(cloud.discoveryError, isNull);
+    expect(cloud.canConnect(bridge.computers.single), isTrue);
+    expect(bridge.computerName(bridge.computers.single), 'Desktop');
+    expect(bridge.draftText, 'Keep this draft');
+    expect(repository.connects, 0);
+  });
 
-  for (final change in ['logout', 'revoked', 'key-changed', 'background']) {
-    test('late system name is discarded after $change', () async {
+  test(
+    'a manual alias entered during a connection wins over the response',
+    () async {
       final reply = Completer<AuthStatus>();
-      var current = device('mac');
-      repository.api.onDevices = (_, _) async => [current];
+      repository.api.onDevices = (_, _) async => [device('mac')];
       repository.onConnect = (_) => reply.future;
       await cloud.initialize();
       final original = bridge.computers.single;
-      await cloud.syncDevices();
-      expect(repository.connects, 1);
-      switch (change) {
-        case 'logout':
-          await cloud.signOut();
-        case 'revoked':
-          current = device(
-            'mac',
-            status: CloudDeviceStatus.revoked,
-            revision: 2,
-          );
-          await cloud.syncDevices();
-        case 'key-changed':
-          current = device('mac', key: 'different-key', revision: 2);
-          await cloud.syncDevices();
-        case 'background':
-          cloud.setForeground(false);
-      }
-      reply.complete(named('Must not be cached'));
+      final opening = bridge.selectComputer(original);
       await settleNames();
-      expect(bridge.computerName(original), 'Desktop');
-      expect(bridge.presentation['discoveredComputerNames'], isNull);
-    });
-  }
-
-  test('a manual alias entered during lookup wins over the response', () async {
-    final reply = Completer<AuthStatus>();
-    repository.api.onDevices = (_, _) async => [device('mac')];
-    repository.onConnect = (_) => reply.future;
-    await cloud.initialize();
-    final original = bridge.computers.single;
-    await bridge.renameComputer(original, 'Personal Mac');
-    reply.complete(named('Actual-Mac.local'));
-    await settleNames();
-    expect(bridge.computerName(original), 'Personal Mac');
-  });
+      expect(repository.connects, 1);
+      await bridge.renameComputer(original, 'Personal Mac');
+      reply.complete(named('Actual-Mac.local'));
+      await opening;
+      expect(bridge.computerName(original), 'Personal Mac');
+    },
+  );
 
   test('automatic names remain scoped to account and desktop key', () async {
     final first = cloudComputer();

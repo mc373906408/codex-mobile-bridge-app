@@ -202,7 +202,14 @@ extension BridgeComputers on BridgeViewModel {
       }
       if (_disposed || generation != _connectionGeneration) return;
       auth = status;
-      if (status.authenticated) await _loadConnected(generation);
+      if (status.authenticated) {
+        // Resolve a legacy default name only when the user connects to that computer.
+        if (value.relay != null &&
+            computerName(value).trim().toLowerCase() == 'desktop') {
+          rememberDiscoveredComputerName(value, status.computerName);
+        }
+        await _loadConnected(generation);
+      }
     } catch (value) {
       if (generation == _connectionGeneration) {
         error = value;

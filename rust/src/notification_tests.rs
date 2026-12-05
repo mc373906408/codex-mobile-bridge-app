@@ -10,6 +10,107 @@ use crate::{api::types::*, engine::Engine, error::BridgeError};
 
 const SID: &str = "11111111-1111-4111-8111-111111111111";
 
+#[tokio::test]
+async fn paired_cloud_notification_feed_and_subscription_never_dial_business() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use uuid::Uuid;
+
+    let server = MockServer::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let origin = server.uri();
+    let gateway = Uuid::new_v4();
+    let binding = Uuid::new_v4();
+    let phone = crate::cloud_crypto::public_key(&[7; 32]).unwrap();
+    let desktop = crate::cloud_crypto::public_key(&[9; 32]).unwrap();
+    let phone_preview = crate::cloud_crypto::public_key(&[5; 32]).unwrap();
+    let desktop_preview = crate::cloud_crypto::public_key(&[4; 32]).unwrap();
+    let safety = crate::cloud_crypto::pairing_safety_code(
+        &origin,
+        gateway,
+        binding,
+        &[7; 32],
+        &desktop,
+        &desktop,
+        &phone,
+        &desktop_preview,
+        &phone_preview,
+    )
+    .unwrap();
+    let connection = RelayConnection {
+        origin: origin.clone(),
+        account_id: Uuid::new_v4().to_string(),
+        gateway_id: gateway.to_string(),
+        binding_id: binding.to_string(),
+        desktop_public_key: STANDARD.encode(desktop),
+    };
+    let credentials = json!({"connection":connection,"installation_id":Uuid::new_v4().to_string(),"device_token":"t".repeat(43),
+        "control_private":STANDARD.encode([7;32]),"control_public":STANDARD.encode(phone),"preview_private":STANDARD.encode([5;32]),
+        "preview_public":STANDARD.encode(phone_preview),"desktop_preview_public":STANDARD.encode(desktop_preview),
+        "device_name":"Synthetic","pairing_code":safety}).to_string();
+    let computer = Computer {
+        id: binding.to_string(),
+        name: "Fixture".into(),
+        base_url: origin.clone(),
+        connection_type: ConnectionType::Relay,
+        relay: Some(connection),
+    };
+    let engine = Engine::new(
+        computer,
+        directory.path().join("notice.sqlite").to_str().unwrap(),
+        "iOS",
+        Some(&credentials),
+    )
+    .unwrap();
+    Mock::given(method("POST"))
+        .and(path(format!("/v1/notifications/{binding}/snapshot")))
+        .respond_with(move |request: &wiremock::Request| {
+            let input: Value = serde_json::from_slice(&request.body).unwrap();
+            let notice = bridge_vnt::notice::Request {
+                origin: &origin,
+                binding,
+                id: input["request_id"].as_str().unwrap().parse().unwrap(),
+                private: &[9; 32],
+                remote: &phone,
+            };
+            let snapshot = json!({"streamId":"fixture","enabled":true,"events":[event("example")]});
+            ResponseTemplate::new(200).set_body_json(
+                json!({"ciphertext":notice.seal_fixture_reply(&snapshot, false).unwrap()}),
+            )
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/notifications/{binding}/events")))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw("data: changed\n\n", "text/event-stream"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let feed = engine.notification_feed().await.unwrap();
+    assert_eq!(feed.inbox.len(), 1);
+    let mut received = false;
+    engine
+        .watch_updates(
+            r#"{"kind":"notifications"}"#.into(),
+            "fixture".into(),
+            |change| {
+                received = change == "changed";
+                false
+            },
+        )
+        .await
+        .unwrap();
+    assert!(received);
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        requests.len(),
+        2,
+        "notification-only access must issue only the two HTTPS requests"
+    );
+}
+
 async fn setup() -> (MockServer, tempfile::TempDir, Arc<Engine>) {
     let server = MockServer::start().await;
     let directory = tempfile::tempdir().unwrap();
