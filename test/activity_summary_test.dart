@@ -116,7 +116,7 @@ void main() {
         expect(markdown.data, source);
         expect(find.text('Important'), findsOneWidget);
         expect(find.text('**Important**'), findsNothing);
-        await tester.tap(find.widgetWithText(TextButton, 'Copy').last);
+        await tester.tap(find.byTooltip('Copy').last);
         await tester.pump();
         expect(clipboard, {'text': source});
         expect(repository.sends, 0);
@@ -167,11 +167,11 @@ void main() {
       findsNothing,
     );
     expect(
-      find.descendant(of: card, matching: find.text('Copy')),
+      find.descendant(of: card, matching: find.byTooltip('Copy')),
       findsNothing,
     );
     expect(
-      find.descendant(of: card, matching: find.text('Quote')),
+      find.descendant(of: card, matching: find.byTooltip('Quote')),
       findsNothing,
     );
     final body = tester.widget<BridgeMarkdown>(
@@ -796,17 +796,17 @@ void main() {
         await tester.pumpAndSettle();
         final copy = language == 'zh' ? '复制' : 'Copy',
             done = language == 'zh' ? '已复制' : 'Copied';
-        await tester.tap(find.text(copy));
+        await tester.tap(find.byTooltip(copy));
         await tester.pump();
-        expect(find.text(done), findsNothing);
+        expect(find.byTooltip(done), findsNothing);
         response.complete();
         await tester.pumpAndSettle();
         expect(copied, 'Complete message text');
-        expect(find.text(done), findsOneWidget);
+        expect(find.byTooltip(done), findsOneWidget);
         expect(find.byType(PopupMenuButton<String>), findsNothing);
         await tester.pump(const Duration(seconds: 2));
         await tester.pumpAndSettle();
-        expect(find.text(copy), findsOneWidget);
+        expect(find.byTooltip(copy), findsOneWidget);
         await tester.pumpWidget(const SizedBox.shrink());
         model.dispose();
         await tester.pump();
@@ -846,9 +846,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Copy'));
+    await tester.tap(find.byTooltip('Copy'));
     await tester.pumpAndSettle();
-    expect(find.text('Copied'), findsNothing);
+    expect(find.byTooltip('Copied'), findsNothing);
     expect(find.byType(SnackBar), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     model.dispose();

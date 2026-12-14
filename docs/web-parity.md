@@ -1,5 +1,17 @@
 # 固定版业务与验证矩阵
 
+## 开发版新增行为
+
+聊天附件菜单可以选择电脑文件或文件夹并加入草稿。项目内继续使用原项目引用。项目外要求宿主机列表和文件信息都声明 `hostReferences: true`，且文件信息明确返回 `projectPath: null`。只支持浏览的旧网关仍可添加项目内引用。此能力需要配套更新网关。
+
+普通截断回复按需读取全文。自动读取仅限在线聊天，分页失败时保留预览和手动展开。布局偏好保存在本机。测试范围及与网关的差异详见[聊天布局与引用记录](../.agents/notes/implemented/feature/2026-12-13-chat-layout-and-references.md)。
+
+展开“文件变更”后，点文件名按需读取该轮保存的补丁，点右侧图标打开当前工作区文件。阅读页右上角可切换本轮文件，点差异块标题可单独折叠和展开。支持的代码文件显示语法高亮。补丁未保存或网关不支持该请求时，客户端不会用当前工作区差异替代。离线保留摘要。
+
+模型设置和新建聊天根据网关目录显示 Orchestrator 分组。模型设置刷新时保留手选项，选择已失效时需重新确认可用模型或思考强度。
+
+## 历史验证矩阵
+
 视觉、文案及语法对照固定为 `4fff15109d6a67d88e42c9577a76db5f843e0ea8`（`v2.2.2`）；当前 HTTP 契约独立固定为 fork 的 `a4c1b6ef8ed5305a34c62bc7f1b4bda9aa4e3e54`，包含直连与云共用事件订阅。选择理由和验证边界见[HTTP 事件基线](../.agents/notes/implemented/testing/2026-12-03-native-http-event-baseline.md)。桌面 fork 已本地合并 `b2dcb4e5`；发布、部署和推送不等同于本机验收。[视觉矩阵](ui-parity.md)记录同数据页面，[主 Note](../.agents/notes/implemented/feature/2026-11-25-bridge-mobile-interaction-parity.md)持有决定与取舍。
 
 0.3.1在聊天列表显示原生主导航、具体会话隐藏，并修复相同外观通知引起的主题动画；用户明确要求的导航差异见[视觉矩阵](ui-parity.md)。下列0.3.0证据保持原版本来源，补丁验证另记于[稳定主导航 Note](../.agents/notes/implemented/bug-fix/2026-11-29-stable-primary-navigation.md)。

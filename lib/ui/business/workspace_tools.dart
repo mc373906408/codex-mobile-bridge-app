@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../data/bridge_repository.dart';
 import 'common.dart';
+import 'appearance_settings.dart';
 import 'files_panel.dart';
 import 'git_panel.dart';
 import 'tasks_panel.dart';
@@ -9,8 +10,8 @@ import 'terminal_panel.dart';
 
 enum WorkspaceTool {
   files,
-  git,
   terminal,
+  git,
   sideChat,
   subagents;
 
@@ -107,8 +108,9 @@ enum WorkspaceTool {
 
 Future<WorkspaceTool?> chooseWorkspaceTool(
   BuildContext context,
-  SessionBusiness scope,
-) => showDialog<WorkspaceTool>(
+  SessionBusiness scope, {
+  required ChatLayout layout,
+}) => showDialog<WorkspaceTool>(
   context: context,
   barrierColor: const Color(0x660C1626),
   builder: (dialog) {
@@ -164,7 +166,11 @@ Future<WorkspaceTool?> chooseWorkspaceTool(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   spacing: 10,
                   children: [
-                    for (final tool in WorkspaceTool.values)
+                    for (final tool in layout.toolOrder.map(
+                      (id) => id == 'agents'
+                          ? WorkspaceTool.subagents
+                          : WorkspaceTool.values.byName(id),
+                    ))
                       OutlinedButton(
                         key: ValueKey(('new-workspace-tool', tool)),
                         onPressed: tool.available(scope)

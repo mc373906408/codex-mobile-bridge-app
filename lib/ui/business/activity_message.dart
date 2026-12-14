@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../data/bridge_repository.dart';
 import '../activity_summary.dart';
@@ -20,16 +21,25 @@ class ActivityMessage extends StatefulWidget {
 }
 
 class _ActivityMessageState extends State<ActivityMessage> {
-  bool _open = false, _loading = false, _failed = false;
+  bool? _expanded;
+  bool _loading = false, _failed = false;
   String? _body;
   int? _next = 0;
   Object? _request;
+  final _sections = <String, bool>{};
+  final _wrap = <String, bool>{};
 
   @override
   void didUpdateWidget(covariant ActivityMessage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (jsonObject(oldWidget.message.metadata)['version'] !=
-        jsonObject(widget.message.metadata)['version']) {
+    if (oldWidget.message.id != widget.message.id) {
+      _expanded = null;
+      _sections.clear();
+      _wrap.clear();
+    }
+    if (oldWidget.message.id != widget.message.id ||
+        jsonObject(oldWidget.message.metadata)['version'] !=
+            jsonObject(widget.message.metadata)['version']) {
       _request = null;
       _body = null;
       _next = 0;
@@ -100,18 +110,30 @@ class _ActivityMessageState extends State<ActivityMessage> {
         appearance = ChatAppearanceScope.of(context),
         message = widget.message;
     final more = _body == null ? message.truncated : _next != null;
+    final layout = appearance.layout;
+    final open = _expanded ?? layout.expandProcessGroups;
+    final text =
+        _body ??
+        [
+          message.text,
+          message.output,
+        ].where((value) => value.isNotEmpty).join('\n\n');
+    final metadata = jsonObject(message.metadata);
+    final parts = open
+        ? activityParts(text, metadata)
+        : const <String, String>{};
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Semantics(
-            expanded: _open,
+            expanded: open,
             button: true,
             child: InkWell(
               onTap: () {
-                setState(() => _open = !_open);
-                if (_open && _body == null && message.truncated) _load();
+                setState(() => _expanded = !open);
+                if (!open && _body == null && message.truncated) _load();
               },
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 2),
@@ -121,7 +143,7 @@ class _ActivityMessageState extends State<ActivityMessage> {
                     CustomPaint(
                       size: const Size(8, 8),
                       painter: _DisclosureTriangle(
-                        _open,
+                        open,
                         colors.onSurfaceVariant,
                       ),
                     ),
@@ -145,30 +167,29 @@ class _ActivityMessageState extends State<ActivityMessage> {
               ),
             ),
           ),
-          if (_open) ...[
-            if ((_body ?? message.text).isNotEmpty)
-              Container(
-                width: double.infinity,
+          if (open) ...[
+            if (text.isNotEmpty)
+              ConstrainedBox(
                 constraints: BoxConstraints(
-                  maxHeight: MediaQuery.sizeOf(context).height * .6,
-                ),
-                padding: const EdgeInsets.all(13),
-                decoration: BoxDecoration(
-                  color: colors.surfaceContainer,
-                  borderRadius: BorderRadius.circular(8),
+                  maxHeight: layout.processHeight == 0
+                      ? double.infinity
+                      : MediaQuery.sizeOf(context).height *
+                            layout.processHeight /
+                            100,
                 ),
                 child: SingleChildScrollView(
-                  child: SelectableText(
-                    _body ??
-                        [
-                          message.text,
-                          message.output,
-                        ].where((s) => s.isNotEmpty).join('\n\n'),
-                    style: TextStyle(
-                      fontFamily: appearance.codeFamily,
-                      fontSize: appearance.codeSize,
-                      height: 1.65,
-                    ),
+                  child: Column(
+                    children: [
+                      for (final entry in parts.entries)
+                        _card(
+                          context,
+                          appearance,
+                          entry.key,
+                          entry.value,
+                          metadata['kind'] == 'commandExecution',
+                          more,
+                        ),
+                    ],
                   ),
                 ),
               ),
@@ -195,6 +216,134 @@ class _ActivityMessageState extends State<ActivityMessage> {
       ),
     );
   }
+
+  Widget _card(
+    BuildContext context,
+    ChatAppearance appearance,
+    String part,
+    String value,
+    bool command,
+    bool more,
+  ) {
+    final layout = appearance.layout;
+    final name = switch (part) {
+      'input' =>
+        command
+            ? words(context, '命令', 'Command')
+            : words(context, '输入', 'Input'),
+      'output' => words(context, '输出', 'Output'),
+      _ => words(context, '内容', 'Content'),
+    };
+    final expanded =
+        _sections[part] ??
+        switch (part) {
+          'input' => layout.inputOpen,
+          'output' => layout.outputOpen,
+          _ => true,
+        };
+    final wrap = _wrap[part] ?? layout.codeWrap;
+    final body = SelectableText(
+      value,
+      style: TextStyle(
+        fontFamily: appearance.codeFamily,
+        fontSize: appearance.codeSize,
+        height: 1.65,
+      ),
+    );
+    return Container(
+      key: ValueKey(('activity', widget.message.id, part)),
+      margin: const EdgeInsets.only(top: 6),
+      padding: const EdgeInsets.fromLTRB(12, 0, 8, 8),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surfaceContainer,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: part == 'body'
+                    ? Text(name)
+                    : TextButton.icon(
+                        style: TextButton.styleFrom(
+                          alignment: Alignment.centerLeft,
+                          padding: EdgeInsets.zero,
+                        ),
+                        icon: Icon(
+                          expanded ? Icons.expand_less : Icons.expand_more,
+                        ),
+                        onPressed: () =>
+                            setState(() => _sections[part] = !expanded),
+                        label: Text(name),
+                      ),
+              ),
+              IconButton(
+                tooltip: wrap
+                    ? words(context, '取消自动换行', 'Disable wrapping')
+                    : words(context, '自动换行', 'Wrap code'),
+                isSelected: wrap,
+                icon: const Icon(Icons.wrap_text, size: 18),
+                onPressed: () => setState(() => _wrap[part] = !wrap),
+              ),
+              IconButton(
+                tooltip: more
+                    ? words(
+                        context,
+                        '加载完整内容后复制',
+                        'Load all content before copying',
+                      )
+                    : words(context, '复制$name', 'Copy $name'),
+                icon: const Icon(Icons.copy_outlined, size: 18),
+                onPressed: more || value.isEmpty
+                    ? null
+                    : () async {
+                        try {
+                          await Clipboard.setData(ClipboardData(text: value));
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(words(context, '已复制', 'Copied')),
+                              ),
+                            );
+                          }
+                        } catch (error) {
+                          if (context.mounted) showFailure(context, error);
+                        }
+                      },
+              ),
+            ],
+          ),
+          if (expanded)
+            wrap
+                ? body
+                : SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: body,
+                  ),
+        ],
+      ),
+    );
+  }
+}
+
+Map<String, String> activityParts(String text, Json metadata) {
+  final length = metadata['activityInputLength'],
+      offset = metadata['activityOutputOffset'];
+  if (length is! int ||
+      offset is! int ||
+      length < 0 ||
+      offset < length ||
+      offset > text.length) {
+    return {'body': text};
+  }
+  final characters = text.runes;
+  if (offset > characters.length) return {'body': text};
+  return {
+    if (length > 0) 'input': String.fromCharCodes(characters.take(length)),
+    'output': String.fromCharCodes(characters.skip(offset)),
+  };
 }
 
 class _DisclosureTriangle extends CustomPainter {

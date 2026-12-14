@@ -7,17 +7,49 @@ import 'appearance_color_picker.dart';
 import 'history_transfer.dart';
 import 'session_controls.dart';
 
+part 'chat_layout_settings.dart';
+
 class ChatAppearance {
-  const ChatAppearance(this.values);
+  const ChatAppearance(
+    this.values, {
+    this.layout = const ChatLayout({}, narrow: true),
+  });
   final Map<String, dynamic> values;
+  final ChatLayout layout;
+  ChatAppearance forWidth(double width) {
+    final narrow = width <= 720;
+    final layouts = ChatLayout.fields(values['chatLayouts']);
+    return ChatAppearance(
+      values,
+      layout: ChatLayout(
+        ChatLayout.fields(layouts[narrow ? 'narrow' : 'wide']),
+        narrow: narrow,
+      ),
+    );
+  }
+
   bool show(String key) => values[key] != false;
   double get fontSize =>
+      layout.number('fontSize', 10, 32) ??
       ((values['messageSize'] as num?)?.toDouble() ?? 16).clamp(10, 32);
+  double get metaSize => layout.number('metaSize', 10, 32) ?? fontSize;
   double get codeSize =>
+      layout.number('codeSize', 8, 28) ??
       ((values['codeSize'] as num?)?.toDouble() ?? 13).clamp(8, 28);
-  String get density => const ['compact', 'relaxed'].contains(values['density'])
-      ? values['density']
-      : 'standard';
+  String get density => layout.choice(
+    'density',
+    ['compact', 'standard', 'relaxed'],
+    const ['compact', 'relaxed'].contains(values['density'])
+        ? values['density']
+        : 'standard',
+  );
+  double get bubblePadding =>
+      layout.number('bubblePadding', 0, 24) ??
+      switch (density) {
+        'compact' => 4,
+        'relaxed' => 8,
+        _ => 6,
+      };
   String? get fontFamily =>
       const ['PlexSans', 'PlexMono'].contains(values['fontFamily'])
       ? values['fontFamily']
@@ -137,7 +169,8 @@ class ChatAppearanceScope extends InheritedWidget {
       const ChatAppearance({});
   @override
   bool updateShouldNotify(ChatAppearanceScope oldWidget) =>
-      oldWidget.appearance.values != appearance.values;
+      oldWidget.appearance.values != appearance.values ||
+      oldWidget.appearance.layout.narrow != appearance.layout.narrow;
 }
 
 class _AppearanceSliderThumb extends SliderComponentShape {
@@ -249,6 +282,7 @@ class AppearanceSettingsPage extends StatelessWidget {
     model.setAppearance(theme: 'system');
     for (final key in [
       'messageSize',
+      'chatLayouts',
       'codeSize',
       'fontFamily',
       'codeFamily',
@@ -477,6 +511,24 @@ class AppearanceSettingsPage extends StatelessWidget {
                 computer: computer,
               ),
             section(words(context, '对话内容', 'Conversation content'), [
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.tune),
+                title: Text(words(context, '自定义界面', 'Customize chat')),
+                subtitle: Text(
+                  words(
+                    context,
+                    '分别设置窄屏和宽屏的聊天布局',
+                    'Separate layouts for narrow and wide screens',
+                  ),
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => ChatLayoutSettings(model: model),
+                  ),
+                ),
+              ),
               option(
                 'showReasoning',
                 words(context, '思考摘要', 'Reasoning summary'),

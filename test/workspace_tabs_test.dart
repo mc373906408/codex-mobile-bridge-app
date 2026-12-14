@@ -406,6 +406,165 @@ void main() {
     await _unmount(tester, model);
   });
 
+  for (final changed in [false, true]) {
+    testWidgets(
+      'automatic full reply checks each page and does not replay reads (changed: $changed)',
+      (tester) async {
+        const answer = ChatMessage(
+          id: 'reply',
+          role: 'assistant',
+          title: '',
+          text: 'Short preview',
+          output: '',
+          truncated: true,
+          attachments: [],
+          metadata: '{"key":"reply","version":"v1"}',
+        );
+        final repository = _WorkspaceRepository()
+          ..onSnapshot = ((session) async =>
+              snapshotFor(session, messages: [answer]))
+          ..onRead = (resource, parameters) {
+            if (resource != SessionResource.messageDetail) return null;
+            final start = parameters['offset'] == 0;
+            return {
+              'key': 'reply',
+              'version': changed && !start ? 'v2' : 'v1',
+              'offset': parameters['offset'],
+              'text': start ? 'Full ' : 'reply',
+              'next': start ? 5 : null,
+            };
+          };
+        final model = await _mount(tester, repository);
+        model.editDraft('Keep this');
+        await tester.pumpAndSettle();
+        expect(
+          find.text(
+            changed ? 'Short preview' : 'Full reply',
+            findRichText: true,
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Show full content'),
+          changed ? findsOneWidget : findsNothing,
+        );
+        expect(
+          repository.reads
+              .where((read) => read.$2 == SessionResource.messageDetail)
+              .map((read) => read.$3['offset']),
+          [0, 5],
+        );
+        expect(model.draftText, 'Keep this');
+        expect(repository.writes, isEmpty);
+        await _unmount(tester, model);
+      },
+    );
+  }
+
+  testWidgets('pasted file paths are checked before adding to the draft', (
+    tester,
+  ) async {
+    final repository = _WorkspaceRepository()
+      ..onRead = (resource, parameters) => switch (resource) {
+        SessionResource.files => {
+          'path': '/work',
+          'parentPath': '/',
+          'projectPath': '',
+          'entries': [],
+          'hostReferences': true,
+        },
+        SessionResource.fileInfo => {
+          'path': '/other/file.txt',
+          'absolutePath': '/other/file.txt',
+          'kind': 'file',
+          'projectPath': null,
+          'hostReferences': true,
+        },
+        _ => null,
+      };
+    final model = await _mount(tester, repository);
+    await _tap(tester, find.byTooltip('Add attachment'));
+    await _tap(tester, find.byKey(const Key('pick-reference')));
+    await tester.enterText(find.byType(TextField).first, '/other/file.txt');
+    await _tap(tester, find.byTooltip('Go'));
+    expect(model.fileReferences.single, {
+      'path': '/other/file.txt',
+      'absolutePath': '/other/file.txt',
+      'scope': 'host',
+    });
+    expect(repository.writes, isEmpty);
+    await _unmount(tester, model);
+  });
+
+  testWidgets('composer references a verified host folder without sending', (
+    tester,
+  ) async {
+    final repository = _WorkspaceRepository()
+      ..onRead = (resource, parameters) => switch (resource) {
+        SessionResource.files => {
+          'path': '/home',
+          'parentPath': '/',
+          'projectPath': null,
+          'entries': [],
+          'hostReferences': true,
+        },
+        SessionResource.fileInfo => {
+          'path': '/home',
+          'absolutePath': '/home',
+          'kind': 'directory',
+          'projectPath': null,
+          'hostReferences': true,
+        },
+        _ => null,
+      };
+    final model = await _mount(tester, repository);
+    await _tap(tester, find.byTooltip('Add attachment'));
+    await _tap(tester, find.byKey(const Key('pick-reference')));
+    await _tap(tester, find.byTooltip('Reference this folder'));
+    expect(model.fileReferences, [
+      {'scope': 'host', 'path': '/home', 'absolutePath': '/home'},
+    ]);
+    expect(repository.writes, isEmpty);
+    expect(repository.workspaceUploads, isEmpty);
+    expect(
+      repository.reads
+          .where((read) => read.$2 == SessionResource.fileInfo)
+          .single
+          .$3,
+      {'path': '/home', 'scope': 'host'},
+    );
+    await _unmount(tester, model);
+  });
+
+  testWidgets('file references reject stale picks and missing host support', (
+    tester,
+  ) async {
+    final repository = _WorkspaceRepository()
+      ..onRead = (resource, parameters) => {
+        'path': parameters['path'],
+        'absolutePath': '/home/doc',
+        'kind': 'file',
+        'projectPath': null,
+      };
+    final model = await _mount(tester, repository);
+    await expectLater(
+      model.addFileReference('/home/doc', 1, host: true),
+      throwsStateError,
+    );
+    var valid = true;
+    final pending = model.addFileReference('doc', 1, active: () => valid);
+    valid = false;
+    expect(await pending, isFalse);
+    expect(model.fileReferences, isEmpty);
+    expect(await model.addFileReference('doc', 7), isTrue);
+    expect(await model.addFileReference('doc', 1), isTrue);
+    expect(model.fileReferences, [
+      {'path': 'doc', 'absolutePath': '/home/doc'},
+    ]);
+    expect(model.draftText, 'doc:7');
+    await _unmount(tester, model);
+  });
+
   testWidgets('file upload is confirmed against the current host directory', (
     tester,
   ) async {

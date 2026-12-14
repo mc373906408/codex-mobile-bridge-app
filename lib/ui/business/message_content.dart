@@ -23,6 +23,7 @@ class RichMessageText extends StatelessWidget {
   const RichMessageText({
     super.key,
     required this.text,
+    this.fitContent = false,
     this.fontSize,
     this.textColor,
     this.onLink,
@@ -31,6 +32,7 @@ class RichMessageText extends StatelessWidget {
     this.visualization,
   });
   final String text;
+  final bool fitContent;
   final double? fontSize;
   final Color? textColor;
   final void Function(String)? onLink;
@@ -40,6 +42,7 @@ class RichMessageText extends StatelessWidget {
   @override
   Widget build(BuildContext context) => BridgeMarkdown(
     data: text,
+    fitContent: fitContent,
     blockSyntaxes: [if (visualization != null) VisualizationSyntax()],
     inlineSyntaxes: [OutputDirectiveSyntax(), _MathSyntax()],
     builders: {
@@ -126,8 +129,9 @@ class _MathBuilder extends MarkdownElementBuilder {
 Future<String> fullMessageText(
   SessionBusiness scope,
   ChatMessage message,
-  String epoch,
-) async {
+  String epoch, {
+  bool Function()? active,
+}) async {
   final row = jsonObject(message.metadata);
   final sync = row['bridgeSync'] == true;
   if (!message.truncated || !sync && scope.session.provider != Provider.codex) {
@@ -139,7 +143,11 @@ Future<String> fullMessageText(
   if (row['fileSummary'] != null) return message.text;
   final buffer = StringBuffer();
   var offset = 0;
+  var pages = 0;
   for (;;) {
+    if (active != null && (!active() || ++pages > 64)) {
+      throw StateError('Automatic reading stopped');
+    }
     final data = await scope.read(
       sync ? SessionResource.historySync : SessionResource.messageDetail,
       {
@@ -158,6 +166,9 @@ Future<String> fullMessageText(
       throw StateError('Message changed; reopen it');
     }
     buffer.write(data['text']);
+    if (active != null && buffer.length > 512 * 1024) {
+      throw StateError('Open the full message to read more');
+    }
     if (data['next'] == null) return buffer.toString();
     final next = data['next'];
     if (next is! int || next <= offset) {

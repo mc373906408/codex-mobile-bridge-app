@@ -13,12 +13,14 @@ class BridgeMarkdown extends StatefulWidget {
     required this.data,
     required this.styleSheet,
     required this.onTapLink,
+    this.fitContent = false,
     this.builders = const {},
     this.blockSyntaxes = const [],
     this.inlineSyntaxes = const [],
     this.imageBuilder,
   });
   final String data;
+  final bool fitContent;
   final MarkdownStyleSheet styleSheet;
   final MarkdownTapLinkCallback onTapLink;
   final Map<String, MarkdownElementBuilder> builders;
@@ -122,6 +124,7 @@ class _BridgeMarkdownState extends State<BridgeMarkdown>
       }
       final builder = MarkdownBuilder(
         delegate: this,
+        fitContent: widget.fitContent,
         selectable: false,
         styleSheet: sheet.copyWith(
           blockSpacing: tag == 'ul' || tag == 'ol' ? 5 : 14,
@@ -139,7 +142,9 @@ class _BridgeMarkdownState extends State<BridgeMarkdown>
     }
     final content = Column(
       mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: widget.fitContent
+          ? CrossAxisAlignment.start
+          : CrossAxisAlignment.stretch,
       children: children,
     );
     // Reuse the transcript's selection region. Read-only EditableText reserves

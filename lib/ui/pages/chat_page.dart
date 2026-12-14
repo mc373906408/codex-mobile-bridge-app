@@ -26,6 +26,8 @@ import '../business/session_actions.dart';
 import '../business/common.dart';
 import '../business/approval_page.dart';
 import '../business/workspace_tools.dart';
+import '../business/files_panel.dart';
+import '../business/message_content.dart';
 import '../business/tasks_panel.dart';
 import '../business/git_panel.dart';
 import '../business/skill_picker.dart';
@@ -66,6 +68,10 @@ class ChatPageState extends State<ChatPage> {
   final _inputFocus = FocusNode();
   final _workspaceScroll = ScrollController();
   (int, SessionRef?, String?, String?)? _transcriptScope;
+  final _replyBodies = <(String, String), String>{};
+  final _failedReplies = <(String, String)>{};
+  int? _replyConnection;
+  Object? _readingReply;
   SessionBusiness? _workspaceScope;
   WorkspaceTool? _activeTool;
   final _fileTabs = <String, (String, Widget)>{};
@@ -86,6 +92,7 @@ class ChatPageState extends State<ChatPage> {
   final _expandedTurns = <(String, String?)>{};
   Key? _processReadingAnchor;
   Set<(String, String?)> _foldableTurns = {};
+  (bool, String)? _turnLayout;
   bool _selectingMessage = false;
   String? _dismissedNotice;
   ({SessionSnapshot target, String name, bool image})? _pendingAttachment;
@@ -115,7 +122,110 @@ class ChatPageState extends State<ChatPage> {
   }
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(builder: _buildContent);
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) => ChatAppearanceScope(
+      appearance: ChatAppearanceScope.of(context)
+          .forWidth(constraints.maxWidth),
+      child: Builder(builder: (context) => _buildContent(context, constraints)),
+    ),
+  );
+
+  ChatMessage _replyForDisplay(ChatMessage message, SessionSnapshot snapshot) {
+    final model = widget.model;
+    if (!message.truncated ||
+        message.role != 'assistant' ||
+        !model.fresh ||
+        model.isReadingOffline) {
+      return message;
+    }
+    final metadata = jsonObject(message.metadata),
+        version = metadata['version'];
+    if (version is! String ||
+        version.isEmpty ||
+        metadata['phase'] == 'commentary' ||
+        metadata['turnStatus'] == 'inProgress' ||
+        metadata['fileSummary'] != null ||
+        metadata['bridgeSync'] != true &&
+            snapshot.session.provider != Provider.codex) {
+      return message;
+    }
+    final key = (message.id, version);
+    final body = _replyBodies[key];
+    if (body != null) {
+      return ChatMessage(
+        id: message.id,
+        role: message.role,
+        title: message.title,
+        text: body,
+        output: '',
+        truncated: false,
+        attachments: message.attachments,
+        metadata: message.metadata,
+      );
+    }
+    if (_readingReply != null ||
+        _failedReplies.contains(key) ||
+        !_chatVisible ||
+        !model.chatVisible ||
+        !model.foreground ||
+        _selectingMessage ||
+        !model.authenticated ||
+        model.selected != snapshot.session ||
+        snapshot.accountIdentity.isEmpty) {
+      return message;
+    }
+    final request = _readingReply = Object();
+    final scope = SessionBusiness(model, snapshot),
+        epoch = model.historyEpoch,
+        selection = model.selectionGeneration;
+    bool active() =>
+        mounted &&
+        request == _readingReply &&
+        scope.current &&
+        model.fresh &&
+        !model.isReadingOffline &&
+        !_selectingMessage &&
+        model.chatVisible &&
+        _chatVisible &&
+        model.selected == snapshot.session &&
+        model.selectionGeneration == selection &&
+        model.historyEpoch == epoch &&
+        model.snapshot?.accountIdentity == snapshot.accountIdentity;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      try {
+        if (!active()) return;
+        final text = await fullMessageText(
+          scope,
+          message,
+          epoch,
+          active: active,
+        );
+        if (!active()) return;
+        if (text.isEmpty && message.text.isNotEmpty) {
+          throw StateError('Empty reply');
+        }
+        _replyBodies[key] = text;
+        while (_replyBodies.length > 24 ||
+            _replyBodies.values.fold<int>(
+                  0,
+                  (total, value) => total + value.length,
+                ) >
+                2 * 1024 * 1024) {
+          final oldest = _replyBodies.keys.first;
+          _replyBodies.remove(oldest);
+          _failedReplies.add(oldest);
+        }
+      } catch (_) {
+        if (active()) _failedReplies.add(key);
+      } finally {
+        scope.dispose();
+        if (mounted && _readingReply == request) {
+          setState(() => _readingReply = null);
+        }
+      }
+    });
+    return message;
+  }
 
   void _updateWorkspace(SessionSnapshot? snapshot) {
     final scope = _workspaceScope;
@@ -176,12 +286,12 @@ class ChatPageState extends State<ChatPage> {
     );
   }
 
-  Future<void> _chooseTool(SessionBusiness scope) async {
+  Future<void> _chooseTool(SessionBusiness scope, ChatLayout layout) async {
     if (_choosingTool || !scope.current) return;
     final generation = widget.model.selectionGeneration;
     _choosingTool = true;
     try {
-      final tool = await chooseWorkspaceTool(context, scope);
+      final tool = await chooseWorkspaceTool(context, scope, layout: layout);
       if (tool == null ||
           !mounted ||
           _workspaceScope != scope ||
@@ -322,6 +432,8 @@ class ChatPageState extends State<ChatPage> {
     final colors = Theme.of(context).colorScheme;
     final viewport = MediaQuery.of(context);
     final compactInput = constraints.maxHeight < 500;
+    final compactLandscape =
+        compactInput && viewport.size.width > viewport.size.height;
     final preferences = model.composerPreferences;
     final composerMode = model.composerSendMode;
     final localCompose = model.offlineComposer || model.isReadingOffline;
@@ -343,6 +455,14 @@ class ChatPageState extends State<ChatPage> {
       current?.accountIdentity ?? preview?.account,
       current?.history.epoch ?? preview?.epoch,
     );
+    if (_transcriptScope != transcriptScope ||
+        _replyConnection != model.connectionGeneration ||
+        !model.authenticated) {
+      _replyConnection = model.connectionGeneration;
+      _readingReply = null;
+      _replyBodies.clear();
+      _failedReplies.clear();
+    }
     if (_transcriptScope != transcriptScope) {
       _transcriptScope = transcriptScope;
       _expandedTurns.clear();
@@ -356,23 +476,49 @@ class ChatPageState extends State<ChatPage> {
     final archiveKeys = model.archivedHistoryKeys;
     final messages = preview?.messages ?? model.transcriptMessages;
     final appearance = ChatAppearanceScope.of(context);
+    final layout = appearance.layout;
     final turns = TurnCompletion.project(messages);
     final foldableTurns = turns
-        .where((turn) => turn.foldable)
+        .where((turn) => turn.canCollapse(layout.processDefault))
         .map((turn) => turn.identity)
         .toSet();
-    if (_selectingMessage || !model.transcriptFollowing) {
-      _expandedTurns.addAll(foldableTurns.difference(_foldableTurns));
+    final turnLayout = (layout.narrow, layout.processDefault);
+    if (_turnLayout != turnLayout) {
+      _turnLayout = turnLayout;
+      _foldableTurns = {};
+      if (!_selectingMessage && model.transcriptFollowing) {
+        _expandedTurns.clear();
+      }
     }
-    _expandedTurns.removeAll(
-      turns
-          .where((turn) => turn.status == 'inProgress')
-          .map((turn) => turn.identity),
-    );
+    if (_selectingMessage ||
+        !model.transcriptFollowing ||
+        layout.processDefault == 'open') {
+      final newlyVisible = foldableTurns.difference(_foldableTurns);
+      _expandedTurns.addAll(newlyVisible);
+      if (layout.processDefault == 'open' &&
+          newlyVisible.isNotEmpty &&
+          preview == null &&
+          model.fresh) {
+        final generation = model.selectionGeneration;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted ||
+              generation != model.selectionGeneration ||
+              !model.fresh ||
+              _turnLayout != turnLayout) {
+            return;
+          }
+          for (final identity in newlyVisible.where(_expandedTurns.contains)) {
+            model.setProcessTurnExpanded(identity.$1, true);
+          }
+        });
+      }
+    }
+    _expandedTurns.retainAll(foldableTurns);
     _foldableTurns = foldableTurns;
     final hidden = {
       for (final turn in turns)
-        if (turn.foldable && !_expandedTurns.contains(turn.identity))
+        if (turn.canCollapse(layout.processDefault) &&
+            !_expandedTurns.contains(turn.identity))
           ...turn.process,
     };
     final before = <String, TurnCompletion>{},
@@ -502,6 +648,18 @@ class ChatPageState extends State<ChatPage> {
     }
     final compactHead = constraints.maxWidth <= 720;
     final menuGutter = compactHead ? 52.0 : 64.0;
+    final showWorkspaceBar =
+        (layout.workspaceMode == 'pinned' &&
+            (!compactLandscape ||
+                layout.values['workspaceMode'] == 'pinned')) ||
+        tools.isNotEmpty ||
+        _fileTabs.isNotEmpty ||
+        _sideTabs.isNotEmpty;
+    final newTab = IconButton(
+      tooltip: words(context, '新标签页', 'New tab'),
+      onPressed: scope == null ? null : () => _chooseTool(scope, layout),
+      icon: const Icon(Icons.add),
+    );
     final connected = model.fresh && current?.connected == true;
     final statusText = !model.fresh && !syncing && !model.connectingSession
         ? words(context, '离线', 'Offline')
@@ -529,7 +687,7 @@ class ChatPageState extends State<ChatPage> {
                 padding: EdgeInsets.fromLTRB(
                   compactHead ? 8 : 4,
                   4,
-                  menuGutter,
+                  menuGutter + (showWorkspaceBar ? 0 : 44),
                   4,
                 ),
                 child: ConstrainedBox(
@@ -652,6 +810,14 @@ class ChatPageState extends State<ChatPage> {
                   ),
                 ),
               ),
+              if (!showWorkspaceBar)
+                Positioned(
+                  right: menuGutter,
+                  top: 4,
+                  bottom: 4,
+                  width: 44,
+                  child: newTab,
+                ),
               if (chatVisible)
                 Positioned(
                   right: menuGutter - 44,
@@ -674,102 +840,102 @@ class ChatPageState extends State<ChatPage> {
               ),
             ],
           ),
-          SizedBox(
-            height: MediaQuery.sizeOf(context).width <= 720 ? 50 : 52,
-            child: Row(
-              children: [
-                SizedBox(
-                  width: MediaQuery.sizeOf(context).width <= 720 ? 10 : 16,
-                ),
-                Expanded(
-                  child: SingleChildScrollView(
-                    controller: _workspaceScroll,
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    child: Row(
-                      spacing: 4,
-                      children: [
-                        _chatTab(
-                          words(context, '聊天', 'Chats'),
-                          chatVisible && !(_sideTabs.containsKey(session)),
-                          _selectParent,
-                        ),
-                        if (scope != null)
-                          for (final tool in tools)
-                            _workspaceTab(context, scope, tool),
-                        for (final entry in _sideTabs.entries)
-                          _extraTab(
-                            context,
-                            title: entry.value,
-                            selected: chatVisible && session == entry.key,
-                            open: () {
-                              if (scope != null) {
-                                _openSide(scope, entry.key, entry.value);
-                              }
-                            },
-                            close: () async {
-                              if (model.selected == entry.key) {
-                                await _selectParent();
-                              }
-                              if (mounted && model.selected != entry.key) {
-                                setState(() => _sideTabs.remove(entry.key));
-                              }
-                            },
+          if (showWorkspaceBar) ...[
+            SizedBox(
+              height: MediaQuery.sizeOf(context).width <= 720 ? 50 : 52,
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: MediaQuery.sizeOf(context).width <= 720 ? 10 : 16,
+                  ),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      controller: _workspaceScroll,
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Row(
+                        spacing: 4,
+                        children: [
+                          _chatTab(
+                            words(context, '聊天', 'Chats'),
+                            chatVisible && !(_sideTabs.containsKey(session)),
+                            _selectParent,
                           ),
-                        for (final entry in _fileTabs.entries)
-                          _extraTab(
-                            context,
-                            title: entry.value.$1,
-                            selected: _activeFile == entry.key,
-                            open: () => setState(() {
-                              _activeTool = null;
-                              _activeFile = entry.key;
-                            }),
-                            close: () => setState(() {
-                              _fileTabs.remove(entry.key);
-                              if (_activeFile == entry.key) {
-                                _activeFile = null;
-                                _activeTool = WorkspaceTool.files;
-                              }
-                            }),
-                          ),
-                      ],
+                          if (scope != null)
+                            for (final tool in tools)
+                              _workspaceTab(context, scope, tool),
+                          for (final entry in _sideTabs.entries)
+                            _extraTab(
+                              context,
+                              title: entry.value,
+                              selected: chatVisible && session == entry.key,
+                              open: () {
+                                if (scope != null) {
+                                  _openSide(scope, entry.key, entry.value);
+                                }
+                              },
+                              close: () async {
+                                if (model.selected == entry.key) {
+                                  await _selectParent();
+                                }
+                                if (mounted && model.selected != entry.key) {
+                                  setState(() => _sideTabs.remove(entry.key));
+                                }
+                              },
+                            ),
+                          for (final entry in _fileTabs.entries)
+                            _extraTab(
+                              context,
+                              title: entry.value.$1,
+                              selected: _activeFile == entry.key,
+                              open: () => setState(() {
+                                _activeTool = null;
+                                _activeFile = entry.key;
+                              }),
+                              close: () => setState(() {
+                                _fileTabs.remove(entry.key);
+                                if (_activeFile == entry.key) {
+                                  _activeFile = null;
+                                  _activeTool = WorkspaceTool.files;
+                                }
+                              }),
+                            ),
+                        ],
+                      ),
                     ),
                   ),
-                ),
-                IconButton(
-                  tooltip: words(context, '新标签页', 'New tab'),
-                  onPressed: scope == null ? null : () => _chooseTool(scope),
-                  icon: const Icon(Icons.add),
-                ),
-                if (splitEligible)
-                  IconButton(
-                    tooltip: split
-                        ? words(context, '退出分屏', 'Exit split view')
-                        : words(context, '在右侧分屏', 'Open in split view'),
-                    onPressed: scope == null
-                        ? null
-                        : () {
-                            setState(() => _preferSplit = !_preferSplit);
-                            if (_preferSplit &&
-                                _activeTool == null &&
-                                _activeFile == null &&
-                                _workspaceTabs.isNotEmpty) {
-                              _selectTool(_workspaceTabs.last);
-                            }
-                          },
-                    icon: const Icon(Icons.vertical_split_outlined, size: 19),
-                  ),
-                const SizedBox(width: 10),
-              ],
+                  newTab,
+                  if (splitEligible)
+                    IconButton(
+                      tooltip: split
+                          ? words(context, '退出分屏', 'Exit split view')
+                          : words(context, '在右侧分屏', 'Open in split view'),
+                      onPressed: scope == null
+                          ? null
+                          : () {
+                              setState(() => _preferSplit = !_preferSplit);
+                              if (_preferSplit &&
+                                  _activeTool == null &&
+                                  _activeFile == null &&
+                                  _workspaceTabs.isNotEmpty) {
+                                _selectTool(_workspaceTabs.last);
+                              }
+                            },
+                      icon: const Icon(Icons.vertical_split_outlined, size: 19),
+                    ),
+                  const SizedBox(width: 10),
+                ],
+              ),
             ),
-          ),
-          const Divider(height: 1),
+            const Divider(height: 1),
+          ],
         ],
       ),
     );
     final headerHeight =
-        (viewport.size.width <= 720 ? 107.0 : 109.0) +
+        (showWorkspaceBar
+            ? (viewport.size.width <= 720 ? 107.0 : 109.0)
+            : 56.0) +
         (viewport.textScaler.scale(17) - 17).clamp(0, 24);
     final composerInset = split
         ? 16.0
@@ -789,9 +955,9 @@ class ChatPageState extends State<ChatPage> {
                 top: false,
                 minimum: EdgeInsets.fromLTRB(
                   composerInset,
-                  8,
+                  compactLandscape ? 4 : 8,
                   composerInset,
-                  8,
+                  compactLandscape ? 4 : 8,
                 ),
                 child: DecoratedBox(
                   decoration: BoxDecoration(
@@ -800,7 +966,10 @@ class ChatPageState extends State<ChatPage> {
                     border: Border.all(color: colors.outlineVariant),
                   ),
                   child: Padding(
-                    padding: const EdgeInsets.all(7),
+                    padding: EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: compactLandscape ? 2 : 7,
+                    ),
                     child: LayoutBuilder(
                       builder: (context, composerBounds) => Column(
                         mainAxisSize: MainAxisSize.min,
@@ -1093,15 +1262,14 @@ class ChatPageState extends State<ChatPage> {
                                         ),
                                         counterText: '',
                                         isDense: true,
-                                        constraints: const BoxConstraints(
-                                          minHeight: 60,
+                                        constraints: BoxConstraints(
+                                          minHeight: compactLandscape ? 44 : 60,
                                         ),
                                         filled: false,
-                                        contentPadding:
-                                            const EdgeInsets.symmetric(
-                                              horizontal: 10,
-                                              vertical: 16,
-                                            ),
+                                        contentPadding: EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: compactLandscape ? 6 : 16,
+                                        ),
                                         border: InputBorder.none,
                                         enabledBorder: InputBorder.none,
                                         focusedBorder: InputBorder.none,
@@ -1177,6 +1345,7 @@ class ChatPageState extends State<ChatPage> {
                       )
                     : ChatTranscript(
                         split: split,
+                        headerHeight: headerHeight,
                         key: ValueKey(transcriptScope),
                         onFollowingChanged: model.setTranscriptFollowing,
                         following: model.transcriptFollowing,
@@ -1316,6 +1485,7 @@ class ChatPageState extends State<ChatPage> {
                                   running &&
                                   turn.id == activeTurn,
                               expanded: _expandedTurns.contains(turn.identity),
+                              processDefault: layout.processDefault,
                               toggle: () {
                                 model.setTranscriptFollowing(false);
                                 setState(() {
@@ -1348,7 +1518,13 @@ class ChatPageState extends State<ChatPage> {
                               archive = model.archiveRepository;
                           return MessageCard(
                             key: rowKey,
-                            message: message,
+                            message:
+                                preview == null &&
+                                    !archived &&
+                                    current != null &&
+                                    chatVisible
+                                ? _replyForDisplay(message, current)
+                                : message,
                             session: session,
                             repository: model.repository,
                             strings: s,
@@ -2137,22 +2313,22 @@ class ChatPageState extends State<ChatPage> {
     if (current == null || _pickingAttachment || !model.canAttach) return;
     setState(() => _pickingAttachment = true);
     try {
-      final type = await showModalBottomSheet<FileType>(
+      final selection = await showModalBottomSheet<({FileType? upload})>(
         context: context,
         useRootNavigator: true,
         showDragHandle: true,
         useSafeArea: true,
         builder: (context) => SafeArea(
           top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
+          child: ListView(
+            shrinkWrap: true,
             children: [
               ListTile(
                 key: const Key('pick-photo'),
                 leading: const Icon(Icons.photo_library_outlined),
                 title: Text(s.t('Photos')),
                 subtitle: Text(s.t('Choose a photo or screenshot')),
-                onTap: () => Navigator.pop(context, FileType.image),
+                onTap: () => Navigator.pop(context, (upload: FileType.image)),
               ),
               if (current.capabilities.arbitraryFiles)
                 ListTile(
@@ -2160,14 +2336,59 @@ class ChatPageState extends State<ChatPage> {
                   leading: const Icon(Icons.insert_drive_file_outlined),
                   title: Text(s.t('Files')),
                   subtitle: Text(s.t('Browse other files')),
-                  onTap: () => Navigator.pop(context, FileType.any),
+                  onTap: () => Navigator.pop(context, (upload: FileType.any)),
                 ),
+              ListTile(
+                key: const Key('pick-reference'),
+                leading: const Icon(Icons.add_link),
+                title: Text(
+                  words(context, '引用宿主机文件', 'Reference a computer file'),
+                ),
+                subtitle: Text(
+                  words(
+                    context,
+                    '选择文件或文件夹，加入聊天草稿',
+                    'Add a file or folder to the draft',
+                  ),
+                ),
+                onTap: () => Navigator.pop(context, (upload: null)),
+              ),
               const SizedBox(height: 12),
             ],
           ),
         ),
       );
-      if (type == null || !_matchesPickerTarget(current)) return;
+      if (selection == null || !mounted || !_matchesPickerTarget(current)) {
+        return;
+      }
+      final type = selection.upload;
+      if (type == null) {
+        if (!model.canAttach) return;
+        final scope = SessionBusiness(model, current);
+        try {
+          await Navigator.of(context, rootNavigator: true).push<void>(
+            MaterialPageRoute(
+              builder: (page) => Scaffold(
+                appBar: AppBar(
+                  title: Text(
+                    words(page, '引用宿主机文件', 'Reference a computer file'),
+                  ),
+                ),
+                body: SafeArea(
+                  child: FilesPanel(
+                    scope: scope,
+                    pickingReference: true,
+                    onReferenceAdded: () => Navigator.pop(page),
+                  ),
+                ),
+              ),
+            ),
+          );
+        } finally {
+          scope.dispose();
+        }
+        return;
+      }
       final file = await FilePicker.pickFile(
         type: type,
         darwinOptions: const DarwinOptions(

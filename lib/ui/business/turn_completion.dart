@@ -28,6 +28,9 @@ class TurnCompletion {
   final DateTime? startedAt, answerAt;
   bool get foldable =>
       status == 'completed' && answer != null && process.isNotEmpty;
+  bool canCollapse(String preference) =>
+      foldable ||
+      preference == 'closed' && status == 'inProgress' && process.isNotEmpty;
   (String, String?) get identity => (id, answer);
   bool get insertBefore => process.isNotEmpty;
 
@@ -135,12 +138,14 @@ class TurnCompletionRow extends StatefulWidget {
     required this.expanded,
     required this.toggle,
     this.live = false,
+    this.processDefault = 'auto',
   });
 
   final TurnCompletion turn;
   final bool expanded;
   final VoidCallback toggle;
   final bool live;
+  final String processDefault;
 
   @override
   State<TurnCompletionRow> createState() => _TurnCompletionRowState();
@@ -236,7 +241,7 @@ class _TurnCompletionRowState extends State<TurnCompletionRow> {
     );
     return Align(
       alignment: Alignment.centerLeft,
-      child: turn.foldable
+      child: turn.canCollapse(widget.processDefault)
           ? Padding(
               padding: EdgeInsets.only(bottom: widget.expanded ? 18 : 24),
               child: Semantics(

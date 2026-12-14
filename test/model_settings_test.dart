@@ -48,6 +48,7 @@ class CatalogRepository extends FakeRepository {
   Completer<String>? waiting;
   Object? failure;
   bool fastCatalog = false;
+  List<Map<String, dynamic>>? offered;
   Map<String, dynamic>? saved;
   final refreshes = <bool>[];
   CatalogRepository() {
@@ -76,6 +77,7 @@ class CatalogRepository extends FakeRepository {
     refreshes.add(parameters['refresh'] == true);
     if (failure != null) throw failure!;
     final data = catalog(identity: identity);
+    if (offered != null) data['models'] = offered;
     if (fastCatalog) {
       data['fastMode'] = {'allowed': true, 'provider': 'openai'};
       data['models'][0]['fastTier'] = 'priority';
@@ -104,6 +106,106 @@ Future<BridgeViewModel> connected(CatalogRepository repository) async {
 }
 
 void main() {
+  testWidgets(
+    'Orchestrator groups planners and saves native IDs only on apply',
+    (tester) async {
+      final repository = CatalogRepository()
+        ..offered = [
+          {
+            'id': 'orchestrator-preview',
+            'name': 'Combined plan',
+            'orchestrator': true,
+            'plannerName': 'Planner A',
+            'defaultEffort': 'auto',
+            'efforts': [
+              {'id': 'auto', 'name': 'Adaptive'},
+              {'id': 'high', 'name': 'Deep'},
+            ],
+          },
+          {
+            'id': 'model-a',
+            'name': 'Standard',
+            'efforts': ['low', 'high'],
+          },
+        ];
+      final model = BridgeViewModel(repository);
+      addTearDown(model.dispose);
+      await model.initialize();
+      await model.selectComputer(computerA);
+      await model.openSession(
+        const SessionRef(
+          computerId: 'computer-a',
+          provider: Provider.antigravity,
+          environment: 'local',
+          id: 'planner-session',
+        ),
+      );
+      await mountDialog(tester, model);
+      final heading = find.text('Orchestrator · Plan + execute');
+      expect(
+        tester.getTopLeft(find.text('Standard')).dy,
+        lessThan(tester.getTopLeft(heading).dy),
+      );
+      expect(
+        tester.getTopLeft(heading).dy,
+        lessThan(tester.getTopLeft(find.text('Planner A')).dy),
+      );
+      await tester.tap(find.text('Planner A'));
+      await tester.pumpAndSettle();
+      expect(find.text('Adaptive'), findsOneWidget);
+      await tester.tap(find.text('Deep'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('refresh-models')));
+      await tester.pumpAndSettle();
+      expect(repository.saved, isNull);
+      final apply = find.byKey(const Key('apply-model'));
+      await tester.ensureVisible(apply);
+      await tester.pumpAndSettle();
+      await tester.tap(apply);
+      await tester.pumpAndSettle();
+      expect(repository.saved, {
+        'model': 'orchestrator-preview',
+        'effort': 'high',
+        'modelCatalogIdentity': 'catalog-a',
+      });
+    },
+  );
+
+  testWidgets(
+    'refresh never silently substitutes removed selections or efforts',
+    (tester) async {
+      final repository = CatalogRepository();
+      final model = await connected(repository);
+      addTearDown(model.dispose);
+      await mountDialog(tester, model);
+      await tester.tap(find.text('GPT-6.1 Sol · agent'));
+      await tester.pumpAndSettle();
+      final apply = find.byKey(const Key('apply-model'));
+      for (final removed in [false, true]) {
+        repository.offered = [
+          {
+            'id': 'model-a',
+            'name': 'Standard',
+            'efforts': ['high'],
+          },
+          if (!removed)
+            {
+              'id': 'model-b',
+              'name': 'Other',
+              'efforts': ['low'],
+            },
+        ];
+        await tester.tap(find.byKey(const Key('refresh-models')));
+        await tester.pumpAndSettle();
+        expect(tester.widget<FilledButton>(apply).onPressed, isNull);
+        expect(repository.saved, isNull);
+      }
+      await tester.tap(find.text('Standard'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<FilledButton>(apply).onPressed, isNotNull);
+    },
+  );
+
   test(
     'prefetch shares its in-flight read and warm opens make no requests',
     () async {

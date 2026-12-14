@@ -839,6 +839,7 @@ class _HistoryTransferPanelState extends State<HistoryTransferPanel> {
   Offset? _dragged;
   final _viewportKey = GlobalKey();
   final _panelKey = GlobalKey();
+  double _expandedHeight = 0;
 
   Offset _currentPosition() {
     final panel = _panelKey.currentContext!.findRenderObject()! as RenderBox;
@@ -982,7 +983,19 @@ class _HistoryTransferPanelState extends State<HistoryTransferPanel> {
             bottom = math.min(bottom, rect.top - 10);
           }
         }
-        final compact = collapsed || narrow && bottom < 215;
+        final compact =
+            collapsed ||
+            narrow &&
+                _dragged == null &&
+                bottom < math.max(215, _expandedHeight + 8);
+        if (narrow && !compact && _dragged == null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            final height = _panelKey.currentContext?.size?.height;
+            if (!mounted || height == null || height == _expandedHeight) return;
+            _expandedHeight = height;
+            if (bottom < height + 8) setState(() {});
+          });
+        }
         return CustomSingleChildLayout(
           key: _viewportKey,
           delegate: _TransferPanelLayout(

@@ -505,7 +505,12 @@ void main() {
       expect(find.byKey(const Key('composer')), findsNothing);
       expect(
         tester
-            .widget<TextButton>(find.widgetWithText(TextButton, 'Quote'))
+            .widget<TextButton>(
+              find.ancestor(
+                of: find.byTooltip('Quote'),
+                matching: find.byType(TextButton),
+              ),
+            )
             .onPressed,
         isNull,
       );
@@ -546,10 +551,10 @@ void main() {
           null,
         ),
       );
-      await tester.tap(find.text('Copy'));
+      await tester.tap(find.byTooltip('Copy'));
       await tester.pumpAndSettle();
       expect(copied, 'Offline record');
-      expect(find.text('Copied'), findsOneWidget);
+      expect(find.byTooltip('Copied'), findsOneWidget);
       expect(repository.connects, connects);
       expect(repository.sends, 0);
       repository.invalidate(computerA);

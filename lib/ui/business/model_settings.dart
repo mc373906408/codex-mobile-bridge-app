@@ -10,6 +10,7 @@ import 'appearance_settings.dart';
 import '../design/bridge_picker.dart';
 import '../design/selection_controls.dart';
 import 'offline_inspection.dart';
+import 'model_choices.dart';
 
 Future<void> scopedModelDialog(BuildContext context, SessionBusiness scope) =>
     inspectingOffline(scope)
@@ -64,11 +65,15 @@ class _ModelSettingsState extends State<_ModelSettings> {
     ...scope.capabilities,
   };
   bool get manualModels => codex || caps['manualModels'] == true;
-  List<String> get catalogEfforts => (selected['efforts'] as List? ?? [])
-      .map((v) => v is Map ? textValue(v['id']) : textValue(v))
-      .where((v) => v.isNotEmpty)
-      .toSet()
-      .toList();
+  List<String> get catalogEfforts => modelEfforts(selected).keys.toList();
+  bool get staleModel =>
+      model.isNotEmpty &&
+      (model == '__custom__' ? !manualModels : selected.isEmpty);
+  bool get staleEffort =>
+      effort.isNotEmpty &&
+      (effort == '__custom__'
+          ? caps['manualEffort'] != true
+          : !efforts.contains(effort));
   List<String> get efforts {
     if (caps['effort'] == false || model.isEmpty) return const [];
     final offered = catalogEfforts;
@@ -99,7 +104,12 @@ class _ModelSettingsState extends State<_ModelSettings> {
         ? null
         : scope.model.cachedModelCatalog(scope.snapshot);
     if (cached != null) useCatalog(cached);
-    load();
+    final updated = jsonObject(cached?['cache'])['updatedAt'];
+    final stale =
+        updated is! num ||
+        updated <= 0 ||
+        DateTime.now().millisecondsSinceEpoch / 1000 - updated >= 60;
+    load(refresh: scope.session.provider == Provider.antigravity && stale);
   }
 
   @override
@@ -161,26 +171,23 @@ class _ModelSettingsState extends State<_ModelSettings> {
   }
 
   void useCatalog(Json result, {bool preserve = false}) {
-    final previous = model == '__custom__' ? customModel.text : model;
-    final previousEffort = effort == '__custom__' ? customEffort.text : effort;
     catalog = result;
-    final current = preserve && previous.isNotEmpty
-        ? previous
-        : scope.snapshot.model.isNotEmpty
+    if (preserve && selectionEdited && model.isNotEmpty) {
+      loading = false;
+      return;
+    }
+    final current = scope.snapshot.model.isNotEmpty
         ? scope.snapshot.model
         : textValue(result['currentModel']);
     final choice = models.any((row) => row['id'] == current)
         ? current
-        : manualModels &&
-              (preserve || result['modelSource'] != 'api' || models.isEmpty)
+        : manualModels && (result['modelSource'] != 'api' || models.isEmpty)
         ? '__custom__'
         : '';
     customModel.text = current;
     selectModel(
       choice,
-      initialEffort: preserve
-          ? previousEffort
-          : scope.snapshot.effort.isNotEmpty
+      initialEffort: scope.snapshot.effort.isNotEmpty
           ? scope.snapshot.effort
           : textValue(result['currentEffort']),
     );
@@ -194,6 +201,8 @@ class _ModelSettingsState extends State<_ModelSettings> {
         : effort;
     if (!available ||
         saving ||
+        staleModel ||
+        staleEffort ||
         chosen.isEmpty ||
         (effort == '__custom__' && reasoning.isEmpty)) {
       return;
@@ -259,11 +268,16 @@ class _ModelSettingsState extends State<_ModelSettings> {
         ? () => load(refresh: true)
         : null;
     final notice = textValue(catalog['notice']);
+    final choices = ModelChoices(context, models);
+    final labels = modelEfforts(selected);
     final unavailable =
+        staleModel ||
+        staleEffort ||
         model.isEmpty && catalog['modelSource'] == 'api' && models.isNotEmpty;
     final saveEnabled =
         enabled &&
         !loading &&
+        !unavailable &&
         catalog.isNotEmpty &&
         error == null &&
         model.isNotEmpty &&
@@ -332,11 +346,9 @@ class _ModelSettingsState extends State<_ModelSettings> {
                       ),
                     )
                   : BridgeOptionList(
+                      headings: choices.headings,
                       options: {
-                        for (final row in models)
-                          textValue(row['id']): textValue(
-                            row['name'] ?? row['displayName'] ?? row['id'],
-                          ),
+                        ...choices.options,
                         if (manualModels)
                           '__custom__': words(
                             context,
@@ -420,7 +432,7 @@ class _ModelSettingsState extends State<_ModelSettings> {
                     for (final value in efforts)
                       value: value.isEmpty
                           ? words(context, '沿用原生默认', 'Use the native default')
-                          : reasoningLabel(context, value),
+                          : effortLabel(context, labels, value),
                     if (caps['manualEffort'] == true)
                       '__custom__': words(context, '自定义', 'Custom'),
                   },
@@ -504,6 +516,12 @@ class _ModelSettingsState extends State<_ModelSettings> {
               Text(
                 error != null
                     ? businessError(context, error)
+                    : staleEffort && !staleModel
+                    ? words(
+                        context,
+                        '所选思考强度已不可用，请重新选择模型或思考强度。',
+                        'The selected effort is unavailable. Choose a model or effort again.',
+                      )
                     : words(
                         context,
                         '当前聊天模型不在上游列表中，请选择可用模型后应用。',

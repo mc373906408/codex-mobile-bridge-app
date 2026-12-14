@@ -17,6 +17,7 @@ class ChatTranscript extends StatefulWidget {
     this.onFollowingChanged,
     this.following,
     this.readingAnchor,
+    this.headerHeight = 0,
     this.split = false,
   });
 
@@ -29,6 +30,7 @@ class ChatTranscript extends StatefulWidget {
   final ValueChanged<bool>? onFollowingChanged;
   final bool? following;
   final Key? readingAnchor;
+  final double headerHeight;
   final bool split;
 
   @override
@@ -46,6 +48,7 @@ class _ChatTranscriptState extends State<ChatTranscript> {
     },
     () => _following,
     () => _anchorContentChanged,
+    () => widget.headerHeight,
   );
   Key? _liveBoundary;
   bool _requestedOlder = false;
@@ -254,7 +257,10 @@ class _ChatTranscriptState extends State<ChatTranscript> {
                     0,
                     horizontal,
                     insets.bottom +
-                        (widget.split || MediaQuery.sizeOf(context).width <= 720
+                        (MediaQuery.sizeOf(context).height < 500
+                            ? 4
+                            : widget.split ||
+                                  MediaQuery.sizeOf(context).width <= 720
                             ? 12
                             : 20),
                   ),
@@ -351,12 +357,17 @@ class _ChatTranscriptState extends State<ChatTranscript> {
 }
 
 class _ChatScrollController extends ScrollController {
-  _ChatScrollController(this.historyExtent, this.following, this.anchorChanged)
-    : super(keepScrollOffset: false);
+  _ChatScrollController(
+    this.historyExtent,
+    this.following,
+    this.anchorChanged,
+    this.headerHeight,
+  ) : super(keepScrollOffset: false);
 
   final double? Function() historyExtent;
   final bool Function() following;
   final bool Function() anchorChanged;
+  final double Function() headerHeight;
 
   @override
   ScrollPosition createScrollPosition(
@@ -370,6 +381,7 @@ class _ChatScrollController extends ScrollController {
     historyExtent: historyExtent,
     following: following,
     anchorChanged: anchorChanged,
+    headerHeight: headerHeight,
   );
 }
 
@@ -380,6 +392,7 @@ class _ChatScrollPosition extends ScrollPositionWithSingleContext {
     required this.historyExtent,
     required this.following,
     required this.anchorChanged,
+    required this.headerHeight,
     ScrollPosition? oldPosition,
   }) : super(keepScrollOffset: false, oldPosition: oldPosition) {
     if (oldPosition is _ChatScrollPosition) {
@@ -391,6 +404,7 @@ class _ChatScrollPosition extends ScrollPositionWithSingleContext {
   final double? Function() historyExtent;
   final bool Function() following;
   final bool Function() anchorChanged;
+  final double Function() headerHeight;
   double? _previousMaximum;
   double? _previousViewport;
 
@@ -409,6 +423,7 @@ class _ChatScrollPosition extends ScrollPositionWithSingleContext {
         : math.max(minimum, math.min(0.0, topAligned));
     final idle = !isScrollingNotifier.value;
     final previousViewport = _previousViewport;
+    final viewportBottom = viewportDimension + headerHeight();
     final previousMaximum = _previousMaximum;
     final target = !idle
         ? pixels
@@ -418,14 +433,11 @@ class _ChatScrollPosition extends ScrollPositionWithSingleContext {
         // Keep following the final edge until a user scroll disables following.
         : following()
         ? minimum
-        : previousViewport != null && previousViewport != viewportDimension
-        ? (pixels + previousViewport - viewportDimension).clamp(
-            minimum,
-            maximum,
-          )
+        : previousViewport != null && previousViewport != viewportBottom
+        ? (pixels + previousViewport - viewportBottom).clamp(minimum, maximum)
         : pixels;
     _previousMaximum = maximum;
-    _previousViewport = viewportDimension;
+    _previousViewport = viewportBottom;
     final moved = (target - pixels).abs() >= .01;
     if (moved) correctPixels(target);
     final accepted = super.applyContentDimensions(minimum, maximum);

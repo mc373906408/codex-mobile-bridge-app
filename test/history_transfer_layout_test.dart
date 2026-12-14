@@ -47,19 +47,24 @@ void main() {
     );
 
     // A short visual viewport compacts the card before it can cover the input.
-    tester.view.viewInsets = const FakeViewPadding(bottom: 440);
+    final expandedHeight = tester.getSize(card).height;
+    final partialKeyboard = tester.getRect(composer).top - expandedHeight + 25;
+    for (final inset in [partialKeyboard, 440.0]) {
+      tester.view.viewInsets = FakeViewPadding(bottom: inset);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(card).height, lessThan(60));
+      expect(
+        tester.getRect(card).bottom,
+        lessThanOrEqualTo(tester.getRect(composer).top - 9.9),
+      );
+    }
+    tester.view.resetViewInsets();
     await tester.pumpAndSettle();
-    expect(
-      tester.getSize(card).height,
-      lessThan(60),
-      reason:
-          "card ${tester.getRect(card)} composer ${tester.getRect(composer)} insets ${MediaQuery.viewInsetsOf(tester.element(card))}",
-    );
+    expect(tester.getSize(card).height, closeTo(expandedHeight, .01));
     expect(
       tester.getRect(card).bottom,
-      lessThanOrEqualTo(tester.getRect(composer).top - 9.9),
+      closeTo(tester.getRect(composer).top - 10, .01),
     );
-    tester.view.resetViewInsets();
     tester.view.physicalSize = const Size(844, 390);
     await tester.pumpAndSettle();
     expect(tester.getSize(card).height, greaterThan(150));
