@@ -134,6 +134,9 @@ impl Engine {
             }
         }
         self.transfer_current(authority)?;
+        if mode == "body" && parameters.get("fileIndex").is_some() {
+            return Ok(value.to_string());
+        }
         if let Some((owner, revision)) = ticket {
             let session = session.clone();
             let parameters = parameters.clone();

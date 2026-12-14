@@ -986,7 +986,7 @@ class _OfflineReader extends StatefulWidget {
 class _OfflineReaderState extends State<_OfflineReader> {
   _ArchiveRoute get route => widget.route;
   final rows = <ChatMessage>[];
-  final expanded = <(String, String?)>{};
+  final overrides = <(String, String?), bool>{};
   int? offset = 0;
   String? archiveScope;
   bool loading = false;
@@ -1277,14 +1277,27 @@ class _OfflineReaderState extends State<_OfflineReader> {
   }
 
   @override
-  Widget build(BuildContext context) => BridgeSharedTypography(
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) => ChatAppearanceScope(
+      appearance: ChatAppearanceScope.of(context)
+          .forWidth(constraints.maxWidth),
+      child: _reader(),
+    ),
+  );
+
+  Widget _reader() => BridgeSharedTypography(
     child: ListenableBuilder(
       listenable: route.changes,
       builder: (context, _) {
         final turns = TurnCompletion.project(rows);
+        final layout = ChatAppearanceScope.of(context).layout;
+        bool expanded(TurnCompletion turn) =>
+            overrides[turn.identity] ??
+            (layout.processDefault == 'open' ||
+                layout.processDefault == 'auto' && turn.status == 'inProgress');
         final hidden = {
           for (final turn in turns)
-            if (turn.foldable && !expanded.contains(turn.identity))
+            if (turn.canCollapse(layout.processDefault) && !expanded(turn))
               ...turn.process,
         };
         final entries = <({ChatMessage? row, TurnCompletion? turn, Key key})>[
@@ -1457,11 +1470,10 @@ class _OfflineReaderState extends State<_OfflineReader> {
                             return TurnCompletionRow(
                               key: entry.key,
                               turn: turn,
-                              expanded: expanded.contains(turn.identity),
+                              expanded: expanded(turn),
+                              processDefault: layout.processDefault,
                               toggle: () => setState(() {
-                                if (!expanded.remove(turn.identity)) {
-                                  expanded.add(turn.identity);
-                                }
+                                overrides[turn.identity] = !expanded(turn);
                               }),
                             );
                           }

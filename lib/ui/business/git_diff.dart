@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'common.dart';
+import 'source_code_view.dart';
 
 class GitDiffLine {
   const GitDiffLine(this.text, this.kind, this.oldLine, this.newLine);
@@ -8,23 +9,33 @@ class GitDiffLine {
   final int? oldLine, newLine;
 }
 
-List<GitDiffLine> parseGitDiff(String text) {
+List<GitDiffLine> parseGitDiff(String text, {bool turnPatch = false}) {
   var old = 0, next = 0;
   var inHunk = false;
   final lines = text.split('\n');
   if (lines.last.isEmpty) lines.removeLast();
+  final unlocated =
+      turnPatch &&
+      !lines.any((line) => line.startsWith('@@ ')) &&
+      lines.every((line) => line.isEmpty || ' +-\\'.contains(line[0]));
   return [
     for (final line in lines)
       (() {
         final hunk = RegExp(r'^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@')
             .firstMatch(line);
         if (hunk != null) {
-          old = int.parse(hunk[1]!);
-          next = int.parse(hunk[2]!);
+          old = int.tryParse(hunk[1]!) ?? 0;
+          next = int.tryParse(hunk[2]!) ?? 0;
           inHunk = true;
           return GitDiffLine(line, 'hunk', null, null);
         }
         if (line.startsWith('diff --git ')) inHunk = false;
+        if (unlocated && line.startsWith('+') && !line.startsWith('+++ ')) {
+          return GitDiffLine(line, 'added', null, null);
+        }
+        if (unlocated && line.startsWith('-') && !line.startsWith('--- ')) {
+          return GitDiffLine(line, 'removed', null, null);
+        }
         if (inHunk && line.startsWith('+')) {
           return GitDiffLine(line, 'added', null, next++);
         }
@@ -57,7 +68,32 @@ class GitDiffView extends StatefulWidget {
 
 class _GitDiffViewState extends State<GitDiffView> {
   bool reading = false;
+  final collapsedHunks = <int>{};
   final vertical = ScrollController(), horizontal = ScrollController();
+
+  Widget patchLine(
+    BuildContext context,
+    GitDiffLine line,
+    TextStyle style,
+    String path,
+  ) {
+    final raw = line.text.replaceAll('\t', '    ');
+    if (raw.isEmpty || raw.length > 2048 || line.kind == 'meta') {
+      return Text(raw, style: style);
+    }
+    final source = SourceDocument(raw.substring(1));
+    return Text.rich(
+      TextSpan(
+        text: raw[0],
+        children: source.syntax(
+          path,
+          Theme.of(context).brightness == Brightness.dark,
+        ),
+      ),
+      style: style,
+    );
+  }
+
   @override
   void dispose() {
     vertical.dispose();
@@ -70,16 +106,31 @@ class _GitDiffViewState extends State<GitDiffView> {
     final colors = Theme.of(context).colorScheme;
     final data = widget.data;
     final text = textValue(data['text']);
-    final lines = parseGitDiff(text);
+    final turnPatch = data['kind'] == 'turnPatch';
+    final lines = parseGitDiff(text, turnPatch: turnPatch);
+    final visible = <int>[];
+    if (turnPatch) {
+      var folded = false;
+      for (final (index, line) in lines.indexed) {
+        if (line.kind == 'hunk') {
+          folded = collapsedHunks.contains(index);
+        } else if (folded) {
+          continue;
+        }
+        visible.add(index);
+      }
+    }
     final model = widget.scope.model;
-    final wrapped = model.presentation['gitWrap'] == true;
+    final narrow = MediaQuery.sizeOf(context).width <= 720;
+    final wrapped =
+        model.presentation['gitWrap'] == true ||
+        turnPatch && narrow && model.presentation['gitWrap'] == null;
     final font =
         (model.presentation['fileFontSize'] as num?)
             ?.toDouble()
             .clamp(6.0, 24.0)
             .toDouble() ??
         14.0;
-    final narrow = MediaQuery.sizeOf(context).width <= 720;
     final message = switch (data['kind']) {
       'binary' => words(
         context,
@@ -305,9 +356,33 @@ class _GitDiffViewState extends State<GitDiffView> {
                         child: ListView.builder(
                           controller: vertical,
                           padding: const EdgeInsets.only(top: 8, bottom: 12),
-                          itemCount: lines.length,
-                          itemBuilder: (context, index) {
+                          itemCount: turnPatch ? visible.length : lines.length,
+                          itemBuilder: (context, position) {
+                            final index = turnPatch
+                                ? visible[position]
+                                : position;
                             final line = lines[index];
+                            if (turnPatch && line.kind == 'hunk') {
+                              final folded = collapsedHunks.contains(index);
+                              return TextButton.icon(
+                                style: TextButton.styleFrom(
+                                  alignment: Alignment.centerLeft,
+                                ),
+                                onPressed: () => setState(() {
+                                  if (folded) {
+                                    collapsedHunks.remove(index);
+                                  } else {
+                                    collapsedHunks.add(index);
+                                  }
+                                }),
+                                icon: Icon(
+                                  folded
+                                      ? Icons.chevron_right
+                                      : Icons.expand_more,
+                                ),
+                                label: Text(line.text, style: textStyle),
+                              );
+                            }
                             final background = switch (line.kind) {
                               'added' => const Color(0x1624834b),
                               'removed' => const Color(0x16bd3636),
@@ -356,16 +431,26 @@ class _GitDiffViewState extends State<GitDiffView> {
                                           left: 8,
                                           right: 14,
                                         ),
-                                        child: Text(
-                                          line.text.replaceAll('\t', '    '),
-                                          style: textStyle.copyWith(
-                                            color: line.kind == 'hunk'
-                                                ? colors.primary
-                                                : line.kind == 'meta'
-                                                ? colors.onSurfaceVariant
-                                                : colors.onSurface,
-                                          ),
-                                        ),
+                                        child: turnPatch
+                                            ? patchLine(
+                                                context,
+                                                line,
+                                                textStyle,
+                                                textValue(data['patchPath']),
+                                              )
+                                            : Text(
+                                                line.text.replaceAll(
+                                                  '\t',
+                                                  '    ',
+                                                ),
+                                                style: textStyle.copyWith(
+                                                  color: line.kind == 'hunk'
+                                                      ? colors.primary
+                                                      : line.kind == 'meta'
+                                                      ? colors.onSurfaceVariant
+                                                      : colors.onSurface,
+                                                ),
+                                              ),
                                       ),
                                     ),
                                   ],

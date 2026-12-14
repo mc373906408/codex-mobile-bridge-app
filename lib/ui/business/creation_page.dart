@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../data/bridge_repository.dart';
 import 'common.dart';
+import 'model_choices.dart';
 import '../design/selection_controls.dart';
 import '../design/bridge_picker.dart';
 import '../provider_name.dart';
@@ -102,6 +103,8 @@ class _CreationState extends State<CreationDialog> {
 
   Future<void> loadModels({bool refresh = false}) async {
     final rev = ++revision;
+    final previousModel = modelId, previousEffort = effort;
+    final previousIdentity = jsonObject(catalog?['cache'])['identity'];
     if (projects?['createModels'] != true || projectKey.isEmpty) {
       setState(() => catalog = null);
       return;
@@ -128,6 +131,14 @@ class _CreationState extends State<CreationDialog> {
       final models = jsonRows(data['models']);
       setState(() {
         catalog = data;
+        if (refresh &&
+            previousModel.isNotEmpty &&
+            previousIdentity != null &&
+            previousIdentity == jsonObject(data['cache'])['identity']) {
+          modelId = previousModel;
+          effort = previousEffort;
+          return;
+        }
         modelId = textValue(
           data['currentModel'] ??
               models.where((r) => r['isDefault'] == true).firstOrNull?['id'],
@@ -280,10 +291,16 @@ class _CreationState extends State<CreationDialog> {
       final chosenEffort = effort == '__manual__'
           ? manualEffort.text.trim()
           : effort;
+      final offered = modelEfforts(selectedModel);
       if (id.isEmpty ||
           jsonObject(catalog?['cache'])['identity'] == null ||
-          (selectedModel['efforts'] as List? ?? []).isNotEmpty &&
-              chosenEffort.isEmpty) {
+          (modelId == '__manual__'
+              ? caps['manualModels'] != true
+              : selectedModel.isEmpty) ||
+          (effort == '__manual__'
+              ? caps['manualEffort'] != true || chosenEffort.isEmpty
+              : (offered.isNotEmpty || effort.isNotEmpty) &&
+                    !offered.containsKey(effort))) {
         setState(
           () => error = words(
             context,
@@ -390,7 +407,8 @@ class _CreationState extends State<CreationDialog> {
         .where((r) => environment.isEmpty || r['environment'] == environment)
         .toList();
     final models = jsonRows(catalog?['models']);
-    final efforts = (selectedModel['efforts'] as List? ?? []).cast<String>();
+    final modelChoices = ModelChoices(context, models);
+    final efforts = modelEfforts(selectedModel);
     return BridgePicker(
       title: words(context, '新建聊天', 'New chat'),
       padding: 24,
@@ -650,9 +668,9 @@ class _CreationState extends State<CreationDialog> {
               ),
               const SizedBox(height: 9),
               BridgeOptionList(
+                headings: modelChoices.headings,
                 options: {
-                  for (final row in models)
-                    textValue(row['id']): textValue(row['name'] ?? row['id']),
+                  ...modelChoices.options,
                   if (caps['manualModels'] == true)
                     '__manual__': words(context, '自定义模型…', 'Custom model…'),
                 },
@@ -681,8 +699,8 @@ class _CreationState extends State<CreationDialog> {
                 const SizedBox(height: 9),
                 BridgeChoiceGrid(
                   options: {
-                    for (final value in efforts)
-                      value: reasoningLabel(context, value),
+                    for (final value in efforts.keys)
+                      value: effortLabel(context, efforts, value),
                     if (caps['manualEffort'] == true)
                       '__manual__': words(context, '自定义', 'Custom'),
                   },

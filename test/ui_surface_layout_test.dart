@@ -513,8 +513,16 @@ void main() {
     tester.view.physicalSize = const Size(844, 390);
     await tester.pumpAndSettle();
     final landscapeViewport = tester.getRect(list);
-    expect(landscapeViewport.height, greaterThanOrEqualTo(70));
-    expect(tester.getRect(anchor).top, closeTo(landscapeViewport.top, .01));
+    expect(landscapeViewport.height, greaterThanOrEqualTo(160));
+    expect(find.byTooltip('New tab'), findsOneWidget);
+    expect(find.byKey(const Key('composer')).hitTestable(), findsOneWidget);
+    final retained = tester.getRect(anchor);
+    final expectedTop = (landscapeViewport.top + anchorTop - viewportTop).clamp(
+      landscapeViewport.top,
+      landscapeViewport.bottom - retained.height,
+    );
+    expect(retained.top, closeTo(expectedTop, .01));
+    expect(retained.bottom, lessThanOrEqualTo(landscapeViewport.bottom + .01));
     expect(
       anchor.hitTestable(at: const Alignment(0, -.9)),
       findsOneWidget,

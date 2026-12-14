@@ -313,7 +313,9 @@ void main() {
     await mount(tester);
     openHistoryPhoto(tester);
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Quote'));
+    await tester.tap(
+      find.descendant(of: previewDialog, matching: find.byTooltip('Quote')),
+    );
     await tester.pumpAndSettle();
     expect(previewDialog, findsNothing);
     expect(model.stagedAttachments.single.name, historyPhoto.name);
@@ -335,7 +337,9 @@ void main() {
       await mount(tester);
       openHistoryPhoto(tester);
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Quote'));
+      await tester.tap(
+        find.descendant(of: previewDialog, matching: find.byTooltip('Quote')),
+      );
       await tester.pump();
       repository.emit(
         snapshotFor(sessionA, account: 'account-b', messages: [historyMessage]),

@@ -29,10 +29,18 @@ import 'support/mobile_navigation.dart';
 import 'support/mobile_parity_fixture.dart';
 
 void main() {
+  const fallbackFont = String.fromEnvironment('PARITY_FALLBACK_FONT');
   setUpAll(() async {
     await initializeNativePdf();
     const nativeFonts = String.fromEnvironment('PARITY_NATIVE_FONTS');
-    final font = File('/System/Library/Fonts/Supplemental/Arial Unicode.ttf');
+    final font = File(
+      fallbackFont.isEmpty
+          ? '/System/Library/Fonts/Supplemental/Arial Unicode.ttf'
+          : fallbackFont,
+    );
+    if (fallbackFont.isNotEmpty && !font.existsSync()) {
+      throw StateError('Missing screenshot fallback font');
+    }
     final bytes = font.existsSync()
         ? ByteData.sublistView(font.readAsBytesSync())
         : await rootBundle.load('assets/fonts/PlexSans.ttf');
@@ -191,7 +199,9 @@ void main() {
           states[state] = {
             'fontSource': const String.fromEnvironment(
               'PARITY_NATIVE_FONTS',
-              defaultValue: 'Arial Unicode fallback',
+              defaultValue: fallbackFont == ''
+                  ? 'Arial Unicode fallback'
+                  : fallbackFont,
             ),
             'fonts': {
               for (final widget in tester.widgetList<RichText>(
@@ -1056,11 +1066,19 @@ void main() {
         );
       }
       final completed = completionRows.first;
-      await tester.ensureVisible(completed);
-      final processAnchor = tester.getTopLeft(completed).dy;
-      await tester.tap(
-        find.descendant(of: completed, matching: find.byType(TextButton)),
+      final disclosure = find.descendant(
+        of: completed,
+        matching: find.byType(TextButton),
       );
+      Future<void> revealProcess() async {
+        await tester.ensureVisible(completed);
+        await tester.pumpAndSettle();
+        expect(disclosure.hitTestable(), findsOneWidget);
+      }
+
+      await revealProcess();
+      final processAnchor = tester.getTopLeft(completed).dy;
+      await tester.tap(disclosure);
       await tester.pumpAndSettle();
       expect(tester.getTopLeft(completed).dy, closeTo(processAnchor, 2));
       expect(
@@ -1069,11 +1087,9 @@ void main() {
         ),
         hasLength(45),
       );
-      await tester.ensureVisible(completed);
+      await revealProcess();
       await capture('long-process-expanded');
-      await tester.tap(
-        find.descendant(of: completed, matching: find.byType(TextButton)),
-      );
+      await tester.tap(disclosure);
       await tester.pumpAndSettle();
       repository.chatState = null;
       if (find.byKey(const Key('chat-return-latest')).evaluate().isNotEmpty) {

@@ -110,8 +110,10 @@ class BridgeOptionList extends StatefulWidget {
     required this.onChanged,
     this.height = 173,
     this.trailing,
+    this.headings = const {},
   });
   final Map<String, String> options;
+  final Map<String, String> headings;
   final String value;
   final ValueChanged<String>? onChanged;
   final double height;
@@ -184,7 +186,7 @@ class _BridgeOptionListState extends State<BridgeOptionList> {
                   final entry = widget.options.entries.elementAt(index),
                       selected = entry.key == widget.value;
                   final trailing = widget.trailing?.call(entry.key);
-                  return Semantics(
+                  final option = Semantics(
                     selected: selected,
                     button: true,
                     child: Material(
@@ -239,6 +241,24 @@ class _BridgeOptionListState extends State<BridgeOptionList> {
                         ),
                       ),
                     ),
+                  );
+                  final heading = widget.headings[entry.key];
+                  if (heading == null) return option;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Semantics(
+                        header: true,
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                          child: Text(
+                            heading,
+                            style: Theme.of(context).textTheme.labelMedium,
+                          ),
+                        ),
+                      ),
+                      option,
+                    ],
                   );
                 },
               ),

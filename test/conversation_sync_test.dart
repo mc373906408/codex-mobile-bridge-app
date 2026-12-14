@@ -3,9 +3,13 @@ import 'dart:convert';
 
 import 'package:bridge_mobile/data/bridge_repository.dart';
 import 'package:bridge_mobile/data/conversation_sync.dart';
+import 'package:bridge_mobile/l10n/strings.dart';
 import 'package:bridge_mobile/ui/business/common.dart';
+import 'package:bridge_mobile/ui/business/git_diff.dart';
 import 'package:bridge_mobile/ui/business/message_content.dart';
 import 'package:bridge_mobile/ui/business/turn_completion.dart';
+import 'package:bridge_mobile/ui/message_card.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/fake_repository.dart';
@@ -165,7 +169,180 @@ List<String> steps(BridgeViewModel model) => model.transcriptMessages
     .map((row) => row.id)
     .toList();
 
+Future<BridgeViewModel> showChanges(
+  WidgetTester tester,
+  SyncRepository repository, {
+  bool offline = false,
+}) async {
+  final changes = syncChatMessage({
+    ...row('changes', 'fileChanges'),
+    'detailCursor': 'changes',
+    'fileSummary': {
+      'count': 2,
+      'files': [
+        {'path': 'a.js', 'added': 1},
+        {'path': 'b.dart', 'removed': 1},
+      ],
+    },
+  });
+  repository.overrideRows = [changes];
+  final model = await open(repository);
+  addTearDown(model.dispose);
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: MessageCard(
+          message: changes,
+          session: sessionA,
+          model: offline ? null : model,
+          strings: const Strings(Locale('en')),
+          repository: repository,
+        ),
+      ),
+    ),
+  );
+  await tester.tap(find.byType(ExpansionTile));
+  await tester.pumpAndSettle();
+  return model;
+}
+
+String patchPage({
+  int index = 1,
+  int offset = 0,
+  String text = '-old',
+  int? next,
+}) => jsonEncode({
+  'key': 'changes',
+  'version': 'v1',
+  'offset': offset,
+  'fileIndex': index,
+  'text': text,
+  'available': text.isNotEmpty,
+  'next': next,
+});
+
 void main() {
+  testWidgets(
+    'turn patches load only the chosen file and follow Unicode offsets',
+    (tester) async {
+      final repository = SyncRepository();
+      await showChanges(tester, repository);
+      expect(repository.reads, isEmpty);
+      expect(find.byTooltip('Open current file'), findsNWidgets(2));
+      repository.hold = Completer<String>()
+        ..complete(patchPage(text: '-😀\n', next: 3));
+      await tester.tap(find.text('b.dart'));
+      await tester.pumpAndSettle();
+      expect(repository.reads.single, {
+        'mode': 'body',
+        'key': 'changes',
+        'fileIndex': 1,
+        'version': 'v1',
+        'offset': 0,
+      });
+      expect(find.byType(GitDiffView), findsOneWidget);
+      repository.hold = Completer<String>()
+        ..complete(patchPage(offset: 3, text: '+new'));
+      await tester.tap(find.text('Load more changes'));
+      await tester.pumpAndSettle();
+      expect(repository.reads.last['offset'], 3);
+      expect(
+        tester.widget<GitDiffView>(find.byType(GitDiffView)).data['text'],
+        '-😀\n+new',
+      );
+      expect(find.text('Load more changes'), findsNothing);
+      expect(
+        parseGitDiff('-😀\n+new', turnPatch: true).map((line) => line.kind),
+        ['removed', 'added'],
+      );
+    },
+  );
+
+  testWidgets(
+    'switching files ignores the old response and keeps patch sections independent',
+    (tester) async {
+      final repository = SyncRepository();
+      await showChanges(tester, repository);
+      final pending = Completer<String>();
+      repository.hold = pending;
+      await tester.tap(find.text('b.dart'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.byTooltip('Switch changed file'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      const patch = '@@ -1 +1 @@\n+const count = 1;\n@@ -4 +4 @@\n-previous';
+      repository.hold = Completer<String>()
+        ..complete(patchPage(index: 0, text: patch));
+      await tester.tap(find.textContaining('a.js  +1'));
+      await tester.pumpAndSettle();
+      pending.complete(patchPage(text: 'late response'));
+      await tester.pumpAndSettle();
+      expect(repository.reads.map((entry) => entry['fileIndex']), [1, 0]);
+      expect(
+        tester.widget<GitDiffView>(find.byType(GitDiffView)).data['text'],
+        patch,
+      );
+      final addition = find.text('+const count = 1;', findRichText: true);
+      final styled = tester.widget<RichText>(addition).text as TextSpan;
+      bool keywordHighlighted(TextSpan span) =>
+          span.text == 'const' && span.style?.color != null ||
+          (span.children?.whereType<TextSpan>().any(keywordHighlighted) ??
+              false);
+      expect(keywordHighlighted(styled), isTrue);
+      await tester.tap(find.text('@@ -1 +1 @@'));
+      await tester.pumpAndSettle();
+      expect(addition, findsNothing);
+      expect(find.text('-previous', findRichText: true), findsOneWidget);
+      await tester.tap(find.text('@@ -1 +1 @@'));
+      await tester.pumpAndSettle();
+      expect(addition, findsOneWidget);
+      expect(repository.reads, hasLength(2));
+    },
+  );
+
+  testWidgets(
+    'mismatched turn patches are discarded and retry never reads live files',
+    (tester) async {
+      final repository = SyncRepository();
+      await showChanges(tester, repository);
+      repository.hold = Completer<String>()..complete(patchPage(index: 0));
+      await tester.tap(find.text('b.dart'));
+      await tester.pumpAndSettle();
+      expect(find.byType(GitDiffView), findsNothing);
+      repository.hold = Completer<String>()..complete(patchPage(text: ''));
+      await tester.tap(find.text('Could not read patch. Retry'));
+      await tester.pumpAndSettle();
+      expect(find.text('No patch was recorded'), findsOneWidget);
+      expect(repository.reads.last, repository.reads.first);
+    },
+  );
+
+  testWidgets('late patch is discarded after account change', (tester) async {
+    final repository = SyncRepository();
+    await showChanges(tester, repository);
+    repository.hold = Completer<String>();
+    await tester.tap(find.text('b.dart'));
+    await tester.pump();
+    expect(repository.reads, hasLength(1));
+    repository.account = 'other-account';
+    repository.hold!.complete(patchPage());
+    await tester.pumpAndSettle();
+    expect(find.byType(GitDiffView), findsNothing);
+  });
+
+  testWidgets('offline turn summary cannot read patch or open the workspace', (
+    tester,
+  ) async {
+    final repository = SyncRepository();
+    await showChanges(tester, repository, offline: true);
+    expect(find.byTooltip('Open current file'), findsNothing);
+    await tester.tap(find.text('b.dart'));
+    await tester.pumpAndSettle();
+    expect(repository.reads, isEmpty);
+    expect(find.byType(GitDiffView), findsNothing);
+  });
+
   test(
     'sync attachments accept only native identities and preserve source',
     () {

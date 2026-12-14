@@ -26,12 +26,14 @@ class FilesPanel extends StatefulWidget {
     this.initialLine = 1,
     this.onPreview,
     this.onReferenceAdded,
+    this.pickingReference = false,
   });
   final SessionBusiness scope;
   final String? initialFile;
   final int initialLine;
   final void Function(String id, String title, Widget preview)? onPreview;
   final VoidCallback? onReferenceAdded;
+  final bool pickingReference;
   @override
   State<FilesPanel> createState() => _FilesPanelState();
 }
@@ -45,9 +47,11 @@ class _FilesPanelState extends State<FilesPanel>
   bool sortAvailable = false;
   String? project, projectPath, parentPath;
   bool host = true;
+  bool hostReferences = false, referencing = false;
   bool hidden = false, loading = false, downloading = false, uploading = false;
   bool choosingUpload = false;
-  bool get transferring => downloading || uploading || choosingUpload;
+  bool get transferring =>
+      downloading || uploading || choosingUpload || referencing;
   int received = 0, total = 0, totalEntries = 0, generation = 0;
   int? nextOffset;
   List<Json> entries = [];
@@ -105,6 +109,51 @@ class _FilesPanelState extends State<FilesPanel>
     await load();
   }
 
+  Future<void> openAddress() async {
+    if (transferring || loading) return;
+    final input = _address.text.trim();
+    if (!widget.pickingReference || !host || input.isEmpty) {
+      await navigate(input);
+      return;
+    }
+    final request = ++generation;
+    setState(() => loading = true);
+    try {
+      final info = await widget.scope.read(SessionResource.fileInfo, {
+        'path': input,
+        'scope': 'host',
+      });
+      if (!mounted ||
+          request != generation ||
+          !widget.scope.current ||
+          ModalRoute.of(context)?.isCurrent != true ||
+          _address.text.trim() != input) {
+        return;
+      }
+      if (info['kind'] == 'directory' && textValue(info['path']).isNotEmpty) {
+        await navigate(textValue(info['path']));
+        return;
+      }
+      final target = referenceTarget(info);
+      if (info['kind'] != 'file' ||
+          target == null ||
+          (target.host && info['hostReferences'] != true)) {
+        throw StateError(
+          words(
+            context,
+            '当前网关无法引用此文件',
+            'This gateway cannot reference this file',
+          ),
+        );
+      }
+      await reference(target, 1);
+    } catch (error) {
+      if (mounted && request == generation) showFailure(context, error);
+    } finally {
+      if (mounted && request == generation) setState(() => loading = false);
+    }
+  }
+
   Future<void> load({bool more = false}) async {
     final request = ++generation;
     final address = _address.text;
@@ -146,6 +195,7 @@ class _FilesPanelState extends State<FilesPanel>
       }
       setState(() {
         sortAvailable = data['sort'] == sort;
+        hostReferences = host && data['hostReferences'] == true;
         if (host) {
           path = textValue(data['path']);
           project = data['project'] as String?;
@@ -201,9 +251,28 @@ class _FilesPanelState extends State<FilesPanel>
     }
   }
 
-  Future<void> reference(String target, int line) async {
+  ({String path, bool host})? referenceTarget(Json row) {
+    final target = textValue(row['path']);
+    if (!host) return target.isEmpty ? null : (path: target, host: false);
+    final projectFile = row['projectPath'];
+    if (projectFile is String && projectFile.isNotEmpty) {
+      return (path: projectFile, host: false);
+    }
+    if (hostReferences &&
+        target.isNotEmpty &&
+        row.containsKey('projectPath') &&
+        projectFile == null) {
+      return (path: target, host: true);
+    }
+    return null;
+  }
+
+  Future<void> reference(({String path, bool host}) target, int line) async {
     final model = widget.scope.model;
-    if (model.selected != widget.scope.session) {
+    if (referencing || !widget.scope.current) return;
+    if (model.selected != widget.scope.session ||
+        model.snapshot?.accountIdentity !=
+            widget.scope.snapshot.accountIdentity) {
       showFailure(
         context,
         words(
@@ -214,18 +283,34 @@ class _FilesPanelState extends State<FilesPanel>
       );
       return;
     }
+    final request = generation;
+    setState(() => referencing = true);
     try {
-      await model.addFileReference(target, line);
-      if (mounted) {
-        widget.onReferenceAdded?.call();
+      final added = await model.addFileReference(
+        target.path,
+        line,
+        host: target.host,
+        active: () =>
+            mounted &&
+            request == generation &&
+            widget.scope.current &&
+            (!widget.pickingReference ||
+                ModalRoute.of(context)?.isCurrent == true),
+      );
+      if (mounted && added) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(words(context, '已加入聊天草稿', 'Added to the chat draft')),
+            content: Text(
+              words(context, '已加入草稿，尚未发送', 'Added to draft, not sent'),
+            ),
           ),
         );
+        widget.onReferenceAdded?.call();
       }
     } catch (error) {
       if (mounted) showFailure(context, error);
+    } finally {
+      if (mounted) setState(() => referencing = false);
     }
   }
 
@@ -299,9 +384,7 @@ class _FilesPanelState extends State<FilesPanel>
         if (hostScope) 'scope': 'host',
       });
       if (!mounted) return;
-      final referencePath = hostScope
-          ? (data['projectPath'] ?? row['projectPath']) as String?
-          : target;
+      final referencePath = referenceTarget({...row, ...data, 'path': target});
       if (data['kind'] == 'image') {
         final bytes = base64Decode(data['data'] as String);
         await display(
@@ -390,7 +473,7 @@ class _FilesPanelState extends State<FilesPanel>
   Future<void> actions(Json row) async {
     final target = textValue(row['path']);
     final hostScope = host;
-    final referencePath = hostScope ? row['projectPath'] as String? : target;
+    final referencePath = referenceTarget(row);
     final choice = await chooseValue(context, textValue(row['name']), {
       'download': words(context, '下载 / 续传后分享', 'Download / resume and share'),
       'save': words(
@@ -628,7 +711,7 @@ class _FilesPanelState extends State<FilesPanel>
 
     final go = button(
       words(context, '前往', 'Go'),
-      transferring ? null : () => navigate(_address.text),
+      transferring || loading ? null : openAddress,
       Text(words(context, '前往', 'Go')),
     );
     final refresh = button(
@@ -636,16 +719,25 @@ class _FilesPanelState extends State<FilesPanel>
       transferring || loading ? null : load,
       const Icon(Icons.refresh, size: 15),
     );
-    final uploadButton = button(
-      words(context, '上传文件', 'Upload file'),
-      transferring ||
-              loading ||
-              error != null ||
-              (host && !sortAvailable && projectPath == null)
-          ? null
-          : upload,
-      Text(words(context, '上传', 'Upload')),
-    );
+    final folder = referenceTarget({'path': path, 'projectPath': projectPath});
+    final uploadButton = widget.pickingReference
+        ? button(
+            words(context, '引用当前文件夹', 'Reference this folder'),
+            transferring || loading || error != null || folder == null
+                ? null
+                : () => reference(folder, 1),
+            const Icon(Icons.create_new_folder_outlined, size: 18),
+          )
+        : button(
+            words(context, '上传文件', 'Upload file'),
+            transferring ||
+                    loading ||
+                    error != null ||
+                    (host && !sortAvailable && projectPath == null)
+                ? null
+                : upload,
+            Text(words(context, '上传', 'Upload')),
+          );
     final largeFilters =
         MediaQuery.textScalerOf(context).scale(12) > 18 &&
         MediaQuery.sizeOf(context).width < 450;
@@ -734,7 +826,10 @@ class _FilesPanelState extends State<FilesPanel>
                             Expanded(
                               child: GestureDetector(
                                 onSecondaryTap:
-                                    transferring || loading || error != null
+                                    widget.pickingReference ||
+                                        transferring ||
+                                        loading ||
+                                        error != null
                                     ? null
                                     : () => actions({
                                         'path': path,
@@ -744,12 +839,18 @@ class _FilesPanelState extends State<FilesPanel>
                                       }),
                                 child: field(
                                   _address,
-                                  words(
-                                    context,
-                                    '完整目录路径',
-                                    'Full directory path',
-                                  ),
-                                  () => navigate(_address.text),
+                                  widget.pickingReference && host
+                                      ? words(
+                                          context,
+                                          '文件或文件夹的完整路径',
+                                          'Full file or folder path',
+                                        )
+                                      : words(
+                                          context,
+                                          '完整目录路径',
+                                          'Full directory path',
+                                        ),
+                                  openAddress,
                                   address: true,
                                 ),
                               ),
@@ -893,6 +994,8 @@ class _FilesPanelState extends State<FilesPanel>
               final row = entries[index];
               final directory = row['kind'] == 'directory';
               final blocked = row['kind'] == 'blocked';
+              final target = referenceTarget(row);
+              final picker = widget.pickingReference;
               final thumbnail =
                   ChatAppearanceScope.of(context).show('showFileThumbnails') &&
                   row['kind'] == 'file' &&
@@ -907,11 +1010,17 @@ class _FilesPanelState extends State<FilesPanel>
                   ),
                 ),
                 child: InkWell(
-                  onTap: transferring || blocked ? null : () => open(row),
-                  onLongPress: transferring || blocked
+                  onTap: transferring || blocked
+                      ? null
+                      : !picker || directory
+                      ? () => open(row)
+                      : target == null
+                      ? null
+                      : () => reference(target, 1),
+                  onLongPress: transferring || blocked || picker
                       ? null
                       : () => actions(row),
-                  onSecondaryTap: transferring || blocked
+                  onSecondaryTap: transferring || blocked || picker
                       ? null
                       : () => actions(row),
                   child: ConstrainedBox(
@@ -946,27 +1055,40 @@ class _FilesPanelState extends State<FilesPanel>
                               style: const TextStyle(fontSize: 14),
                             ),
                           ),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 82),
-                            child: Text(
-                              directory
-                                  ? words(context, '文件夹', 'Folder')
-                                  : blocked
-                                  ? words(
-                                      context,
-                                      '链接或特殊文件',
-                                      'Link or special file',
-                                    )
-                                  : _fileSize(row['size']),
-                              textAlign: TextAlign.end,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: colors.onSurfaceVariant,
+                          if (picker && !blocked)
+                            IconButton(
+                              tooltip: words(
+                                context,
+                                '引用到草稿',
+                                'Reference in draft',
+                              ),
+                              onPressed: transferring || target == null
+                                  ? null
+                                  : () => reference(target, 1),
+                              icon: const Icon(Icons.add_link, size: 20),
+                            )
+                          else
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 82),
+                              child: Text(
+                                directory
+                                    ? words(context, '文件夹', 'Folder')
+                                    : blocked
+                                    ? words(
+                                        context,
+                                        '链接或特殊文件',
+                                        'Link or special file',
+                                      )
+                                    : _fileSize(row['size']),
+                                textAlign: TextAlign.end,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: colors.onSurfaceVariant,
+                                ),
                               ),
                             ),
-                          ),
                         ],
                       ),
                     ),

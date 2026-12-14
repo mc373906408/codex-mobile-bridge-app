@@ -11,6 +11,24 @@ use crate::transport::Transport;
 // row identities, account authority and explicit range deletions govern merges.
 pub(crate) const EPOCH: &str = "sync-v1";
 
+fn check_body_page(parameters: &Value, page: &Value) -> Result<()> {
+    if parameters.get("fileIndex").is_none() && page.get("fileIndex").is_none() {
+        return Ok(());
+    }
+    if parameters["fileIndex"].as_u64().is_none()
+        || ["key", "version", "fileIndex", "offset"]
+            .iter()
+            .any(|field| parameters[*field] != page[*field])
+        || !page["available"].is_boolean()
+        || !page["text"].is_string()
+    {
+        return Err(BridgeError::Protocol(
+            "File changes updated; reopen the turn".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) async fn read(
     transport: &Transport,
     session: &SessionRef,
@@ -23,7 +41,7 @@ pub(crate) async fn read(
         "recent" => &["limit"],
         "older" => &["before", "limit"],
         "process" => &["key", "before", "after", "limit"],
-        "body" => &["key", "offset", "version"],
+        "body" => &["key", "offset", "version", "fileIndex"],
         "range" => &["start", "end", "limit", "known"],
         "watch" => &["ifVersion", "waitMs"],
         _ => return Err(BridgeError::Invalid("Invalid history read mode".into())),
@@ -38,7 +56,7 @@ pub(crate) async fn read(
         .collect();
     query.push(("mode".into(), mode.into()));
     for (key, value) in object {
-        if !fields.contains(&key.as_str()) {
+        if !fields.contains(&key.as_str()) || (key == "fileIndex" && value.as_u64().is_none()) {
             return Err(BridgeError::Invalid("Invalid history parameters".into()));
         }
         if key == "known" {
@@ -85,6 +103,9 @@ pub(crate) async fn read(
             return Err(BridgeError::Unauthenticated);
         }
         if value["pending"] != true {
+            if mode == "body" {
+                check_body_page(parameters, &value)?;
+            }
             return Ok(value);
         }
         if value["scanReset"] == true {
@@ -216,6 +237,24 @@ pub(crate) fn projected_rows(value: &Value) -> Result<Vec<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_patches_must_match_the_requested_turn_and_never_pass_as_message_bodies() {
+        let body = json!({"key":"turn-row","offset":0,"version":"v1"});
+        let mut patch = body.clone();
+        patch["fileIndex"] = 0.into();
+        let mut page = patch.clone();
+        page["available"] = true.into();
+        page["text"] = "+added".into();
+        assert!(check_body_page(&patch, &page).is_ok());
+        assert!(check_body_page(&body, &page).is_err());
+        assert!(check_body_page(&patch, &body).is_err());
+        for field in ["key", "version", "offset", "fileIndex", "available", "text"] {
+            let mut changed = page.clone();
+            changed[field] = Value::Null;
+            assert!(check_body_page(&patch, &changed).is_err());
+        }
+    }
 
     #[test]
     fn missing_or_duplicate_native_bodies_are_never_empty_history() {

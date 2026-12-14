@@ -129,9 +129,26 @@ extension BridgeSessionWrites on BridgeViewModel {
     editDraft(draftText);
   }
 
-  Future<void> addFileReference(String path, int line) async {
+  Future<bool> addFileReference(
+    String path,
+    int line, {
+    bool host = false,
+    bool Function()? active,
+  }) async {
     final current = snapshot, generation = _selectionGeneration;
-    if (current == null || !draftEditable || !fresh || busy) return;
+    final connection = connectionGeneration;
+    if (current == null || current.accountIdentity.isEmpty) return false;
+    bool eligible() =>
+        _current(generation, current.session) &&
+        connection == connectionGeneration &&
+        snapshot?.accountIdentity == current.accountIdentity &&
+        foreground &&
+        authenticated &&
+        draftEditable &&
+        fresh &&
+        !busy &&
+        (active?.call() ?? true);
+    if (!eligible()) return false;
     try {
       if (_attachmentCount >= 10) {
         throw StateError('At most 10 attachments and references');
@@ -140,23 +157,39 @@ extension BridgeSessionWrites on BridgeViewModel {
         await repository.sessionResource(
           current.session,
           SessionResource.fileInfo,
-          {'path': path},
+          {'path': path, if (host) 'scope': 'host'},
         ),
       ) as Map;
+      if (!eligible()) return false;
       final verified = await repository.snapshot(current.session);
-      if (!_current(generation, current.session) ||
+      if (!eligible() ||
+          verified.session != current.session ||
           verified.accountIdentity != current.accountIdentity) {
-        return;
+        return false;
       }
-      if (data['absolutePath'] is! String || data['path'] is! String) {
+      final absolute = data['absolutePath'];
+      if (absolute is! String ||
+          absolute.isEmpty ||
+          path.isEmpty ||
+          data['path'] != path ||
+          !const ['directory', 'file'].contains(data['kind']) ||
+          (host &&
+              (data['hostReferences'] != true ||
+                  absolute != path ||
+                  !data.containsKey('projectPath') ||
+                  data['projectPath'] != null))) {
         throw StateError('File reference is unavailable');
       }
       final refs = fileReferences;
-      if (!refs.any((r) => r['absolutePath'] == data['absolutePath'])) {
+      if (!refs.any((reference) => reference['absolutePath'] == absolute)) {
         if (_attachmentCount >= 10) {
           throw StateError('At most 10 attachments and references');
         }
-        refs.add({'path': data['path'], 'absolutePath': data['absolutePath']});
+        refs.add({
+          'path': path,
+          'absolutePath': absolute,
+          if (host) 'scope': 'host',
+        });
       }
       setDraftOption('references', refs);
       if (line > 1) {
@@ -164,8 +197,10 @@ extension BridgeSessionWrites on BridgeViewModel {
           '$draftText${draftText.isEmpty ? '' : '\n'}${data['path']}:$line',
         );
       }
+      return true;
     } catch (value) {
-      if (_current(generation, current.session)) reportError(value);
+      if (!eligible()) return false;
+      reportError(value);
       rethrow;
     }
   }

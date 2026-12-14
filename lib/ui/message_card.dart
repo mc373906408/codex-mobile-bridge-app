@@ -13,6 +13,7 @@ import 'image_preview_dialog.dart';
 import 'activity_summary.dart';
 import 'business/common.dart';
 import 'business/message_content.dart';
+import 'business/turn_patch.dart';
 import 'business/workspace_page.dart';
 import 'business/appearance_settings.dart';
 import 'business/visualization.dart';
@@ -111,6 +112,47 @@ class MessageCard extends StatelessWidget {
     }
     final summary = jsonObject(jsonObject(message.metadata)['fileSummary']);
     if (summary.isNotEmpty) {
+      final files = jsonRows(summary['files']);
+      final online =
+          model != null && !model!.isReadingOffline && localAccess == null;
+      final canReview =
+          online &&
+          process['bridgeSync'] == true &&
+          textValue(process['detailCursor']).isNotEmpty &&
+          textValue(process['version']).isNotEmpty &&
+          summary['files'] is List &&
+          (summary['files'] as List).length == files.length;
+      Future<void> openFile(int index, {required bool patch}) async {
+        final snapshot = model?.snapshot;
+        if (snapshot == null ||
+            snapshot.session != session ||
+            model!.selected != session ||
+            model!.isReadingOffline) {
+          return;
+        }
+        final scope = SessionBusiness(model!, snapshot);
+        final selection = model!.selectionGeneration;
+        final path = textValue(files[index]['path']);
+        try {
+          await Navigator.push(
+            context,
+            MaterialPageRoute<void>(
+              builder: (_) => patch
+                  ? TurnPatchPage(
+                      scope: scope,
+                      message: message,
+                      fileIndex: index,
+                      files: files,
+                      selection: selection,
+                    )
+                  : WorkspacePage(scope: scope, initialFile: path),
+            ),
+          );
+        } finally {
+          scope.dispose();
+        }
+      }
+
       return Theme(
         data: theme.copyWith(dividerColor: Colors.transparent),
         child: ExpansionTile(
@@ -123,7 +165,7 @@ class MessageCard extends StatelessWidget {
             style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
           ),
           children: [
-            for (final file in jsonRows(summary['files']))
+            for (final (index, file) in files.indexed)
               ListTile(
                 dense: true,
                 leading: const Icon(Icons.description_outlined, size: 17),
@@ -131,28 +173,14 @@ class MessageCard extends StatelessWidget {
                 subtitle: Text(
                   '+${file['added'] ?? 0} −${file['removed'] ?? 0}',
                 ),
-                onTap: model == null
-                    ? null
-                    : () async {
-                        final snapshot = model!.snapshot;
-                        if (snapshot == null || snapshot.session != session) {
-                          return;
-                        }
-                        final scope = SessionBusiness(model!, snapshot);
-                        try {
-                          await Navigator.push(
-                            context,
-                            MaterialPageRoute<void>(
-                              builder: (_) => WorkspacePage(
-                                scope: scope,
-                                initialFile: textValue(file['path']),
-                              ),
-                            ),
-                          );
-                        } finally {
-                          scope.dispose();
-                        }
-                      },
+                onTap: canReview ? () => openFile(index, patch: true) : null,
+                trailing: online
+                    ? IconButton(
+                        tooltip: words(context, '打开当前文件', 'Open current file'),
+                        icon: const Icon(Icons.open_in_new, size: 18),
+                        onPressed: () => openFile(index, patch: false),
+                      )
+                    : null,
               ),
             TextButton.icon(
               onPressed: () => _copy(
@@ -279,34 +307,18 @@ class MessageCard extends StatelessWidget {
         session.provider == Provider.codex &&
         snapshot?.session == session &&
         snapshot!.accountIdentity.isNotEmpty;
-    final compact = MediaQuery.sizeOf(context).width <= 720;
     return LayoutBuilder(
       builder: (context, constraints) => Align(
         alignment: user ? Alignment.centerRight : Alignment.centerLeft,
         child: Container(
           width: double.infinity,
-          margin: EdgeInsets.only(
-            bottom: appearance.messageGap,
-            left: user
-                ? compact
-                      ? 28
-                      : (constraints.maxWidth * .15).clamp(0, 70)
-                : 0,
-            right: 0,
-          ),
-          padding: user
-              ? EdgeInsets.symmetric(
-                  horizontal: compact ? 14 : 16,
-                  vertical: compact ? 11 : 12,
-                )
-              : EdgeInsets.zero,
-          decoration: BoxDecoration(
-            color: user ? colors.surfaceContainer : Colors.transparent,
-            borderRadius: BorderRadius.circular(20),
-          ),
+          margin: EdgeInsets.only(bottom: appearance.messageGap),
+          color: Colors.transparent,
           child: Column(
             key: ValueKey(('message-content', message.id)),
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: user
+                ? CrossAxisAlignment.end
+                : CrossAxisAlignment.start,
             children: [
               if (!user)
                 Padding(
@@ -324,40 +336,60 @@ class MessageCard extends StatelessWidget {
                     ),
                   ),
                 ),
-              RichMessageText(
-                text: message.text,
-                textColor: error ? colors.error : null,
-                visualization: !visualize
-                    ? null
-                    : (reference) => VisualizationCard(
-                        key: ValueKey((
+              Container(
+                padding: user
+                    ? EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: appearance.bubblePadding,
+                      )
+                    : null,
+                decoration: user
+                    ? BoxDecoration(
+                        color: colors.surfaceContainer,
+                        borderRadius: BorderRadius.circular(18),
+                      )
+                    : null,
+                child: RichMessageText(
+                  text: message.text,
+                  fitContent: user,
+                  textColor: error ? colors.error : null,
+                  visualization: !visualize
+                      ? null
+                      : (reference) => VisualizationCard(
+                          key: ValueKey((
+                            session,
+                            snapshot.accountIdentity,
+                            message.id,
+                            reference.id,
+                          )),
+                          model: model!,
+                          snapshot: snapshot,
+                          messageId: message.id,
+                          reference: reference,
+                          onPrompt: onCompose,
+                        ),
+                  onPrompt:
+                      onCompose ??
+                      (model == null
+                          ? null
+                          : (prompt) {
+                              if (model!.selected == session &&
+                                  model!.draftEditable) {
+                                model!.editDraft(
+                                  '${model!.draftText}${model!.draftText.isEmpty ? '' : '\n\n'}$prompt',
+                                );
+                              }
+                            }),
+                  onFile: model == null
+                      ? null
+                      : (path, line) => openMessageFile(
+                          context,
+                          model!,
                           session,
-                          snapshot.accountIdentity,
-                          message.id,
-                          reference.id,
-                        )),
-                        model: model!,
-                        snapshot: snapshot,
-                        messageId: message.id,
-                        reference: reference,
-                        onPrompt: onCompose,
-                      ),
-                onPrompt:
-                    onCompose ??
-                    (model == null
-                        ? null
-                        : (prompt) {
-                            if (model!.selected == session &&
-                                model!.draftEditable) {
-                              model!.editDraft(
-                                '${model!.draftText}${model!.draftText.isEmpty ? '' : '\n\n'}$prompt',
-                              );
-                            }
-                          }),
-                onFile: model == null
-                    ? null
-                    : (path, line) =>
-                          openMessageFile(context, model!, session, path, line),
+                          path,
+                          line,
+                        ),
+                ),
               ),
               for (final attachment in message.attachments)
                 if (archivedAttachment != null)
@@ -451,113 +483,131 @@ class MessageCard extends StatelessWidget {
         row['revertMessageId'] is String;
     final time = parseNativeChatTime(row['timestamp']);
     final colors = Theme.of(context).colorScheme;
-    return Padding(
+    final appearance = ChatAppearanceScope.of(context);
+    final layout = appearance.layout;
+    final actions = <String, Widget>{
+      'copy': _MessageCopyButton(
+        key: ValueKey((session, model?.snapshot?.accountIdentity, message.id)),
+        message: message,
+        model: model,
+        localAccess: localAccess,
+      ),
+      'quote': TextButton(
+        onPressed: model == null
+            ? null
+            : () => messageAction(context, model!, message, 'quote'),
+        child: ChatActionLabel(
+          words(context, '引用', 'Quote'),
+          Icons.format_quote,
+          layout: layout,
+        ),
+      ),
+      if (edit && model != null)
+        'edit': TextButton(
+          onPressed: canEdit
+              ? () => messageAction(
+                  context,
+                  model!,
+                  message,
+                  session.provider == Provider.codex &&
+                          current['latestUserTurnId'] != row['turnId']
+                      ? 'edit-fork'
+                      : 'edit',
+                )
+              : null,
+          child: ChatActionLabel(
+            words(context, '编辑并重新发送', 'Edit and resend'),
+            Icons.edit_outlined,
+            layout: layout,
+          ),
+        ),
+      if (fork && model != null)
+        'fork': TextButton(
+          onPressed: canEdit
+              ? () => messageAction(context, model!, message, 'fork')
+              : null,
+          child: ChatActionLabel(
+            words(context, '从这里分支', 'Branch from here'),
+            Icons.call_split,
+            layout: layout,
+          ),
+        ),
+      if (time != null &&
+          (message.role == 'user' || message.role == 'assistant'))
+        'time': Tooltip(
+          message:
+              '${MaterialLocalizations.of(context).formatCompactDate(time)} ${chatClock(time)}:${time.second.toString().padLeft(2, '0')}',
+          child: Text(
+            _messageTime(context, time),
+            style: TextStyle(
+              fontSize: appearance.metaSize,
+              height: 1.8,
+              letterSpacing: 0,
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+        ),
+    };
+    final hidden = layout.hiddenActions;
+    final buttons = <Widget>[
+      if (message.truncated && model != null)
+        TextButton(
+          onPressed: () => messageAction(context, model!, message, 'expand'),
+          child: Text(words(context, '展开完整内容', 'Show full content')),
+        ),
+      for (final key in layout.actionOrder)
+        if (!hidden.contains(key) && actions.containsKey(key)) actions[key]!,
+      if (revert && model != null)
+        TextButton(
+          onPressed:
+              canEdit &&
+                  model!.snapshot?.connected == true &&
+                  model!.snapshot?.running == false &&
+                  model!.snapshot!.approvals.isEmpty &&
+                  model!.pending.isEmpty
+              ? () => revertAntigravityMessage(context, model!, message)
+              : null,
+          child: Text(words(context, '撤回', 'Withdraw')),
+        ),
+      if (row['review'] != null)
+        TextButton(
+          onPressed: () => Navigator.push(
+            context,
+            MaterialPageRoute<void>(
+              builder: (_) => DetailTextPage(
+                title: message.title,
+                text: prettyContent(row['review']),
+              ),
+            ),
+          ),
+          child: Text(words(context, '变更详情', 'Change details')),
+        ),
+    ];
+    if (buttons.isEmpty) return const SizedBox.shrink();
+    return Container(
+      width: double.infinity,
       padding: const EdgeInsets.only(top: 8),
       child: TextButtonTheme(
         data: TextButtonThemeData(
           style: TextButton.styleFrom(
             foregroundColor: colors.onSurfaceVariant,
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-            minimumSize: const Size(0, 32),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            minimumSize: const Size(40, 40),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             textStyle: TextStyle(
               fontFamily: Theme.of(context).textTheme.bodyMedium?.fontFamily,
-              fontSize: 12,
+              fontSize: appearance.metaSize,
               letterSpacing: 0,
               fontWeight: FontWeight.w400,
             ),
           ),
         ),
         child: Wrap(
+          alignment: layout.wrapAlignment(message.role == 'user'),
           crossAxisAlignment: WrapCrossAlignment.center,
           spacing: 4,
           runSpacing: 4,
-          children: [
-            if (message.truncated && model != null)
-              TextButton(
-                onPressed: () =>
-                    messageAction(context, model!, message, 'expand'),
-                child: Text(words(context, '展开完整内容', 'Show full content')),
-              ),
-            _MessageCopyButton(
-              key: ValueKey((
-                session,
-                model?.snapshot?.accountIdentity,
-                message.id,
-              )),
-              message: message,
-              model: model,
-              localAccess: localAccess,
-            ),
-            TextButton(
-              onPressed: model == null
-                  ? null
-                  : () => messageAction(context, model!, message, 'quote'),
-              child: Text(words(context, '引用', 'Quote')),
-            ),
-            if (edit && model != null)
-              TextButton(
-                onPressed: canEdit
-                    ? () => messageAction(
-                        context,
-                        model!,
-                        message,
-                        session.provider == Provider.codex &&
-                                current['latestUserTurnId'] != row['turnId']
-                            ? 'edit-fork'
-                            : 'edit',
-                      )
-                    : null,
-                child: Text(words(context, '编辑并重新发送', 'Edit and resend')),
-              ),
-            if (fork && model != null)
-              TextButton(
-                onPressed: canEdit
-                    ? () => messageAction(context, model!, message, 'fork')
-                    : null,
-                child: Text(words(context, '从这里分支', 'Branch from here')),
-              ),
-            if (revert && model != null)
-              TextButton(
-                onPressed:
-                    canEdit &&
-                        model!.snapshot?.connected == true &&
-                        model!.snapshot?.running == false &&
-                        model!.snapshot!.approvals.isEmpty &&
-                        model!.pending.isEmpty
-                    ? () => revertAntigravityMessage(context, model!, message)
-                    : null,
-                child: Text(words(context, '撤回', 'Withdraw')),
-              ),
-            if (row['review'] != null)
-              TextButton(
-                onPressed: () => Navigator.push(
-                  context,
-                  MaterialPageRoute<void>(
-                    builder: (_) => DetailTextPage(
-                      title: message.title,
-                      text: prettyContent(row['review']),
-                    ),
-                  ),
-                ),
-                child: Text(words(context, '变更详情', 'Change details')),
-              ),
-            if (time != null &&
-                (message.role == 'user' || message.role == 'assistant'))
-              Tooltip(
-                message:
-                    '${MaterialLocalizations.of(context).formatCompactDate(time)} ${chatClock(time)}:${time.second.toString().padLeft(2, '0')}',
-                child: Text(
-                  _messageTime(context, time),
-                  style: TextStyle(
-                    fontSize: 12,
-                    height: 1.8,
-                    letterSpacing: 0,
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-              ),
-          ],
+          children: buttons,
         ),
       ),
     );
@@ -627,8 +677,10 @@ class _MessageCopyButtonState extends State<_MessageCopyButton> {
     liveRegion: copied,
     child: TextButton(
       onPressed: copying ? null : copy,
-      child: Text(
+      child: ChatActionLabel(
         words(context, copied ? '已复制' : '复制', copied ? 'Copied' : 'Copy'),
+        copied ? Icons.check : Icons.copy_outlined,
+        layout: ChatAppearanceScope.of(context).layout,
       ),
     ),
   );
